@@ -88,29 +88,39 @@ class Updater extends ChangeNotifier {
     notifyListeners();
     try {
       final key = 'sifatrr-$available.apk';
-      final response = await client.send(http.Request('GET', url));
-      if (response.statusCode != 200) {
-        throw http.ClientException('HTTP ${response.statusCode}');
+      // Kept from an earlier try, e.g. before installs were allowed.
+      if (await store.read('updates', key) == null) {
+        await _download(url, key);
       }
-      final bytes = BytesBuilder(copy: false);
-      var shown = 0.0;
-      await for (final chunk in response.stream.timeout(
-        const Duration(seconds: 30),
-      )) {
-        bytes.add(chunk);
-        final total = response.contentLength ?? 0;
-        if (total > 0 && bytes.length / total - shown >= 0.02) {
-          shown = progress = bytes.length / total;
-          notifyListeners();
-        }
-      }
-      await store.clear('updates');
-      await store.write('updates', key, bytes.takeBytes());
       await channel.invokeMethod('install', store.path('updates', key));
     } catch (e) {
       error = 'Update failed. Try again.';
     }
     progress = null;
     notifyListeners();
+  }
+
+  Future<void> _download(Uri url, String key) async {
+    final response = await client.send(http.Request('GET', url));
+    if (response.statusCode != 200) {
+      throw http.ClientException('HTTP ${response.statusCode}');
+    }
+    final total = response.contentLength ?? 0;
+    final bytes = BytesBuilder(copy: false);
+    var shown = 0.0;
+    await for (final chunk in response.stream.timeout(
+      const Duration(seconds: 30),
+    )) {
+      bytes.add(chunk);
+      if (total > 0 && bytes.length / total - shown >= 0.02) {
+        shown = progress = bytes.length / total;
+        notifyListeners();
+      }
+    }
+    if (total > 0 && bytes.length != total) {
+      throw http.ClientException('Incomplete download');
+    }
+    await store.clear('updates');
+    await store.write('updates', key, bytes.takeBytes());
   }
 }

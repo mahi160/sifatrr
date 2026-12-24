@@ -62,7 +62,10 @@ class _HomeScreenState extends State<HomeScreen> {
         bottom: MediaQuery.paddingOf(context).bottom + 16,
       ),
       children: [
-        UpdateCard(widget.updater),
+        UpdateCard(
+          widget.updater,
+          margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+        ),
         Errors(errors),
         SectionHeader(
           'Releases',

@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sifatrr/main.dart';
 import 'package:sifatrr/screens/details.dart';
 import 'package:sifatrr/store.dart';
+import 'package:sifatrr/updater.dart';
 
 http.Response json(Object body, [int status = 200]) =>
     http.Response(jsonEncode(body), status);
@@ -85,6 +86,7 @@ class FakeServers {
               ],
             });
     }
+    if (url.host == 'github.test') return http.Response('apk', 200);
     if (url.host == 'api.themoviedb.org') {
       if (url.path.endsWith('/external_ids')) return json({'tvdb_id': 42});
       if (url.path.endsWith('/movie/50')) {
@@ -524,5 +526,41 @@ void main() {
     await start(tester);
     expect(find.text('Version 1.2.0 is available'), findsOneWidget);
     expect(find.text('Update'), findsOneWidget);
+  });
+
+  testWidgets('downloads an update once, then opens the installer', (
+    tester,
+  ) async {
+    final installs = <Object?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      Updater.channel,
+      (call) async {
+        installs.add(call.arguments);
+        return null;
+      },
+    );
+    servers.release = '1.2.0';
+    await start(tester);
+    Future<void> update() async {
+      await tester.tap(find.text('Update'));
+      // Stream completion needs a turn of the real event loop.
+      for (var i = 0; i < 3; i++) {
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pumpAndSettle();
+      }
+    }
+
+    await update();
+    // Tapped again, as after allowing installs in Android's settings.
+    await update();
+
+    expect(installs, [
+      'updates/sifatrr-1.2.0.apk',
+      'updates/sifatrr-1.2.0.apk',
+    ]);
+    expect(
+      servers.requests.where((r) => r.url.host == 'github.test'),
+      hasLength(1),
+    );
   });
 }

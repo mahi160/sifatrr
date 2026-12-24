@@ -122,9 +122,14 @@ class _LoaderState<T> extends State<Loader<T>> {
 
 /// Offers a newer version when GitHub has one.
 class UpdateCard extends StatelessWidget {
-  const UpdateCard(this.updater, {super.key});
+  const UpdateCard(
+    this.updater, {
+    super.key,
+    this.margin = const EdgeInsets.only(top: 8),
+  });
 
   final Updater updater;
+  final EdgeInsets margin;
 
   @override
   Widget build(BuildContext context) {
@@ -135,7 +140,7 @@ class UpdateCard extends StatelessWidget {
         if (version == null) return const SizedBox.shrink();
         final progress = updater.progress;
         return Container(
-          margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          margin: margin,
           padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
           decoration: BoxDecoration(
             color: surface,
