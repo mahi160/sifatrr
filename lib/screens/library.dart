@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../data.dart';
 import '../media.dart';
-import '../settings.dart';
 import '../widgets.dart';
+
+enum _Show { everything, downloaded, missing }
 
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({
@@ -12,66 +14,102 @@ class LibraryScreen extends StatefulWidget {
   });
 
   final Services services;
-  final void Function(Media media) onOpen;
+  final void Function(Media) onOpen;
 
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
 }
 
 class _LibraryScreenState extends State<LibraryScreen> {
-  bool _movies = false;
+  Kind _kind = Kind.all;
+  _Show _show = _Show.everything;
+  bool _byName = false;
   String _filter = '';
 
-  Future<List<Media>> _load() async {
-    final arr = widget.services.arr(movies: _movies);
-    final movies = _movies;
-    final data = await arr.get(movies ? 'movie' : 'series') as List;
-    return [
-      for (final raw in data)
-        Media(raw as Map<String, dynamic>, isMovie: movies),
-    ]..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+  List<Media> _visible(List<Media> all) {
+    final shown = [
+      for (final m in all)
+        if (_kind.includes(m) &&
+            m.sortName.contains(_filter) &&
+            switch (_show) {
+              _Show.everything => true,
+              _Show.downloaded => m.downloaded,
+              _Show.missing => m.missing,
+            })
+          m,
+    ];
+    shown.sort(
+      _byName
+          ? (a, b) => a.sortName.compareTo(b.sortName)
+          : (a, b) => b.added.compareTo(a.added),
+    );
+    return shown;
   }
 
   @override
   Widget build(BuildContext context) {
-    final arr = widget.services.arr(movies: _movies);
+    const labels = {
+      _Show.everything: 'All',
+      _Show.downloaded: 'Downloaded',
+      _Show.missing: 'Missing',
+    };
     return Column(
       children: [
-        KindToggle(
-          movies: _movies,
-          onChanged: (v) => setState(() => _movies = v),
+        KindBar(
+          value: _kind,
+          onChanged: (k) => setState(() => _kind = k),
+          trailing: IconButton(
+            tooltip: _byName ? 'Sort by date added' : 'Sort by name',
+            icon: Icon(_byName ? Icons.sort_by_alpha : Icons.schedule),
+            onPressed: () => setState(() => _byName = !_byName),
+          ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
           child: TextField(
             decoration: const InputDecoration(
-              hintText: 'Filter library',
+              hintText: 'Filter your library',
               prefixIcon: Icon(Icons.filter_list),
             ),
             onChanged: (v) => setState(() => _filter = v.trim().toLowerCase()),
           ),
         ),
+        Container(
+          alignment: Alignment.centerLeft,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                for (final MapEntry(:key, :value) in labels.entries)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: Pill(
+                      label: value,
+                      selected: _show == key,
+                      onTap: () => setState(() => _show = key),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
         Expanded(
-          child: !arr.configured
-              ? Message('Add ${arr.name} in Settings.')
-              : Loader<List<Media>>(
-                  key: ValueKey(_movies),
-                  load: _load,
-                  builder: (context, all) {
-                    final shown = all
-                        .where((m) => m.title.toLowerCase().contains(_filter))
-                        .toList();
-                    return PosterGrid(
-                      itemCount: shown.length,
-                      item: (i) => (
-                        title: shown[i].title,
-                        poster: shown[i].poster,
-                        subtitle: shown[i].status,
-                        onTap: () => widget.onOpen(shown[i]),
-                      ),
-                    );
-                  },
+          child: Synced(
+            resources: widget.services.libraries,
+            builder: (context, errors) => Column(
+              children: [
+                Errors(errors),
+                Expanded(
+                  child: PosterGrid(
+                    items: _visible(widget.services.owned),
+                    onOpen: widget.onOpen,
+                    badge: (m) => m.downloaded ? 'Downloaded' : null,
+                  ),
                 ),
+              ],
+            ),
+          ),
         ),
       ],
     );

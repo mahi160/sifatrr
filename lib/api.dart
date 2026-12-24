@@ -1,7 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:http/http.dart' as http;
+
+/// Large bodies are decoded off the UI thread.
+Future<dynamic> decodeJson(String body) async => body.length < 256 * 1024
+    ? jsonDecode(body)
+    : Isolate.run(() => jsonDecode(body));
 
 class ApiException implements Exception {
   ApiException(this.message);
@@ -44,22 +50,19 @@ class ArrClient {
     Object? firstError;
     var failures = 0;
     for (final url in urls) {
-      _send(
-        'GET',
-        url,
-        'system/status',
-        timeout: const Duration(seconds: 6),
-      ).then(
-        (_) {
-          if (!found.isCompleted) found.complete(url);
-        },
-        onError: (Object e) {
-          firstError ??= e;
-          if (++failures == urls.length && !found.isCompleted) {
-            found.completeError(firstError!);
-          }
-        },
-      );
+      _send('GET', url, 'system/status', timeout: const Duration(seconds: 6))
+          .then(_decode)
+          .then(
+            (_) {
+              if (!found.isCompleted) found.complete(url);
+            },
+            onError: (Object e) {
+              firstError ??= e;
+              if (++failures == urls.length && !found.isCompleted) {
+                found.completeError(firstError!);
+              }
+            },
+          );
     }
     return found.future;
   }
@@ -69,7 +72,24 @@ class ArrClient {
     _base = await _probe();
   }
 
-  Future<dynamic> get(String path, [Map<String, String>? query]) async {
+  ApiException get _wrongServer => ApiException(
+    'That address did not answer like $name. Check the port and URL base.',
+  );
+
+  Future<dynamic> _decode(String body) async {
+    if (body.isEmpty) return null;
+    try {
+      return await decodeJson(body);
+    } on FormatException {
+      throw _wrongServer;
+    }
+  }
+
+  Future<dynamic> get(String path, [Map<String, String>? query]) async =>
+      _decode(await getText(path, query));
+
+  /// The response body as sent, for saving to disk.
+  Future<String> getText(String path, [Map<String, String>? query]) async {
     final base = _base ??= await _probe();
     try {
       return await _send('GET', base, path, query: query);
@@ -80,13 +100,25 @@ class ArrClient {
     }
   }
 
-  /// Never retried: a repeated POST could add the same title twice.
-  Future<dynamic> post(String path, Object body) async {
+  // Changes are never retried: a repeated POST could add a title twice.
+  Future<dynamic> post(String path, Object body) => _change('POST', path, body);
+
+  Future<dynamic> put(String path, Object body) => _change('PUT', path, body);
+
+  Future<dynamic> delete(String path, [Map<String, String>? query]) =>
+      _change('DELETE', path, null, query);
+
+  Future<dynamic> _change(
+    String method,
+    String path,
+    Object? body, [
+    Map<String, String>? query,
+  ]) async {
     final base = _base ??= await _probe();
-    return _send('POST', base, path, body: body);
+    return _decode(await _send(method, base, path, body: body, query: query));
   }
 
-  Future<dynamic> _send(
+  Future<String> _send(
     String method,
     String base,
     String path, {
@@ -116,15 +148,16 @@ class ArrClient {
     if (res.statusCode == 401) {
       throw ApiException('$name rejected the API key.');
     }
-    final dynamic data;
-    try {
-      data = res.body.isEmpty ? null : jsonDecode(utf8.decode(res.bodyBytes));
-    } on FormatException {
-      throw ApiException(
-        'That address did not answer like $name. Check the port and URL base.',
-      );
-    }
+    final text = utf8.decode(res.bodyBytes, allowMalformed: true);
+    // A web page instead of JSON: usually a wrong port or URL base.
+    if (text.trimLeft().startsWith('<')) throw _wrongServer;
     if (res.statusCode >= 300) {
+      Object? data;
+      try {
+        data = text.isEmpty ? null : jsonDecode(text);
+      } on FormatException {
+        throw _wrongServer;
+      }
       final detail = switch (data) {
         [{'errorMessage': final String m}, ...] => m,
         {'message': final String m} => m,
@@ -132,7 +165,7 @@ class ArrClient {
       };
       throw ApiException('$name: $detail');
     }
-    return data;
+    return text;
   }
 }
 
@@ -144,14 +177,14 @@ class Tmdb {
 
   bool get configured => key.isNotEmpty;
 
-  Future<Map<String, dynamic>> _get(String path) async {
+  /// The response body, for saving to disk.
+  Future<String> getText(String path, [Map<String, String>? query]) async {
     // TMDB issues both a short API key and a long "read access token".
     final isToken = key.startsWith('eyJ');
-    final uri = Uri.https(
-      'api.themoviedb.org',
-      '/3/$path',
-      isToken ? null : {'api_key': key},
-    );
+    final uri = Uri.https('api.themoviedb.org', '/3/$path', {
+      ...?query,
+      if (!isToken) 'api_key': key,
+    });
     final http.Response res;
     try {
       res = await client
@@ -164,15 +197,11 @@ class Tmdb {
     if (res.statusCode != 200) {
       throw ApiException('TMDB: HTTP ${res.statusCode}');
     }
-    return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+    return utf8.decode(res.bodyBytes);
   }
 
-  Future<List<Map<String, dynamic>>> trending({required bool movies}) async {
-    final data = await _get('trending/${movies ? 'movie' : 'tv'}/week');
-    return (data['results'] as List).cast<Map<String, dynamic>>();
-  }
-
-  /// Sonarr looks shows up by TVDB id, TMDB trending only gives its own.
+  /// Sonarr looks shows up by TVDB id, TMDB lists only give their own.
   Future<int?> tvdbId(int tmdbId) async =>
-      (await _get('tv/$tmdbId/external_ids'))['tvdb_id'] as int?;
+      (jsonDecode(await getText('tv/$tmdbId/external_ids')) as Map)['tvdb_id']
+          as int?;
 }

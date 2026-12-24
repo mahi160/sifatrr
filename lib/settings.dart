@@ -1,7 +1,6 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:http/http.dart' as http;
 
-import 'api.dart';
+const _storage = FlutterSecureStorage();
 
 /// Addresses and keys, kept in the Android keystore-backed storage.
 class Settings {
@@ -16,7 +15,6 @@ class Settings {
     'radarrKey',
     'tmdbKey',
   ];
-  static const _storage = FlutterSecureStorage();
 
   final Map<String, String> values;
 
@@ -33,25 +31,13 @@ class Settings {
   }
 }
 
-class Services {
-  Services(Settings s, http.Client client)
-    : sonarr = ArrClient(
-        name: 'Sonarr',
-        urls: [s['sonarrUrl'], s['sonarrAltUrl']],
-        apiKey: s['sonarrKey'],
-        client: client,
-      ),
-      radarr = ArrClient(
-        name: 'Radarr',
-        urls: [s['radarrUrl'], s['radarrAltUrl']],
-        apiKey: s['radarrKey'],
-        client: client,
-      ),
-      tmdb = Tmdb(key: s['tmdbKey'], client: client);
+/// The quality profile and folder used last time, per server.
+Future<({int? profile, String? folder})> lastChoice(String server) async => (
+  profile: int.tryParse(await _storage.read(key: '${server}Profile') ?? ''),
+  folder: await _storage.read(key: '${server}Folder'),
+);
 
-  final ArrClient sonarr;
-  final ArrClient radarr;
-  final Tmdb tmdb;
-
-  ArrClient arr({required bool movies}) => movies ? radarr : sonarr;
+Future<void> saveChoice(String server, int profile, String folder) async {
+  await _storage.write(key: '${server}Profile', value: '$profile');
+  await _storage.write(key: '${server}Folder', value: folder);
 }

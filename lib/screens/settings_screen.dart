@@ -1,18 +1,28 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
 
+import '../data.dart';
 import '../settings.dart';
+import '../store.dart';
+import '../updater.dart';
+import '../widgets.dart';
 
-/// Pops the saved [Settings].
+/// The Settings tab.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
     required this.settings,
     required this.client,
+    required this.store,
+    required this.updater,
+    required this.onSaved,
   });
 
   final Settings settings;
   final http.Client client;
+  final Store store;
+  final Updater updater;
+  final ValueChanged<Settings> onSaved;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -39,7 +49,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _test({required bool movies}) async {
     final messenger = ScaffoldMessenger.of(context);
-    final arr = Services(_current, widget.client).arr(movies: movies);
+    final arr = Services(
+      _current,
+      widget.client,
+      store: widget.store,
+    ).arr(movies: movies);
     String result;
     try {
       await arr.test();
@@ -50,10 +64,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     messenger.showSnackBar(SnackBar(content: Text(result)));
   }
 
+  Future<void> _checkForUpdates() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final result = await widget.updater.check(manual: true);
+    messenger.showSnackBar(SnackBar(content: Text(result)));
+  }
+
   Future<void> _save() async {
     final settings = _current;
     await settings.save();
-    if (mounted) Navigator.pop(context, settings);
+    if (mounted) widget.onSaved(settings);
   }
 
   Widget _field(String key, String label, {String? hint, bool secret = false}) {
@@ -92,25 +112,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Settings')),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            ..._server('Sonarr', 'sonarr', 8989, false),
-            ..._server('Radarr', 'radarr', 7878, true),
-            _field('tmdbKey', 'TMDB API key (optional)', secret: true),
-            Text(
-              'This product uses the TMDB API but is not endorsed or '
-              'certified by TMDB.',
-              style: Theme.of(context).textTheme.bodySmall,
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        16,
+        16,
+        MediaQuery.paddingOf(context).bottom + 16,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'Settings',
+            style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 16),
+          ..._server('Sonarr', 'sonarr', 8989, false),
+          ..._server('Radarr', 'radarr', 7878, true),
+          _field('tmdbKey', 'TMDB API key (for show lists)', secret: true),
+          Text(
+            'This product uses the TMDB API but is not endorsed or '
+            'certified by TMDB.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 16),
+          FilledButton(onPressed: _save, child: const Text('Save')),
+          const SizedBox(height: 32),
+          Text(
+            'Version ${widget.updater.version}',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          UpdateCard(widget.updater),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton(
+              onPressed: _checkForUpdates,
+              child: const Text('Check for updates'),
             ),
-            const SizedBox(height: 16),
-            FilledButton(onPressed: _save, child: const Text('Save')),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

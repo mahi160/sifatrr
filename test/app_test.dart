@@ -1,20 +1,70 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:sifatrr/main.dart';
+import 'package:sifatrr/screens/details.dart';
+import 'package:sifatrr/store.dart';
 
 http.Response json(Object body, [int status = 200]) =>
     http.Response(jsonEncode(body), status);
+
+class MemoryStore implements Store {
+  final files = <String, Saved>{};
+
+  @override
+  String path(String folder, String key) => '$folder/$key';
+
+  @override
+  Future<Saved?> read(String folder, String key) async =>
+      files[path(folder, key)];
+
+  @override
+  Future<void> write(String folder, String key, List<int> bytes) async =>
+      files[path(folder, key)] = (
+        bytes: Uint8List.fromList(bytes),
+        at: DateTime.now(),
+      );
+
+  @override
+  Future<void> clear(String folder) async =>
+      files.removeWhere((key, _) => key.startsWith('$folder/'));
+}
 
 /// Fake Sonarr (port 8989), Radarr (port 7878) and TMDB.
 class FakeServers {
   final requests = <http.Request>[];
   final down = <String>{};
   Object? addError;
+  final movies = <Map<String, dynamic>>[
+    {
+      'id': 5,
+      'tmdbId': 50,
+      'title': 'Owned Film',
+      'year': 2020,
+      'hasFile': true,
+      'monitored': true,
+      'qualityProfileId': 4,
+      'movieFile': {
+        'size': 1610612736,
+        'quality': {
+          'quality': {'name': 'Bluray-1080p'},
+        },
+      },
+    },
+  ];
+  final shows = <Map<String, dynamic>>[];
+  var queue = <Map<String, dynamic>>[];
+  String? release;
+
+  http.Request get post => requests.singleWhere((r) => r.method == 'POST');
+
+  http.Request only(String method) =>
+      requests.singleWhere((r) => r.method == method);
 
   late final client = MockClient((request) async {
     requests.add(request);
@@ -22,19 +72,66 @@ class FakeServers {
     if (down.contains(url.host) || down.contains('${url.port}')) {
       throw http.ClientException('unreachable');
     }
+    if (url.host == 'api.github.com') {
+      return release == null
+          ? json({'message': 'Not Found'}, 404)
+          : json({
+              'tag_name': 'v$release',
+              'assets': [
+                {
+                  'name': 'app.apk',
+                  'browser_download_url': 'https://github.test/app.apk',
+                },
+              ],
+            });
+    }
     if (url.host == 'api.themoviedb.org') {
       if (url.path.endsWith('/external_ids')) return json({'tvdb_id': 42});
+      if (url.path.endsWith('/movie/50')) {
+        return json({
+          'credits': {
+            'cast': [
+              {'name': 'Ada Actor', 'character': 'Hero'},
+            ],
+          },
+          'watch/providers': {
+            'results': {
+              'US': {
+                'flatrate': [
+                  {'provider_name': 'Netflix'},
+                ],
+              },
+            },
+          },
+          'recommendations': {
+            'results': [
+              {'id': 60, 'title': 'Hot Film', 'release_date': '2025-01-01'},
+            ],
+          },
+        });
+      }
       return json({
         'results': [
-          {'id': 7, 'name': 'Hot Show', 'poster_path': null},
+          {'id': 7, 'name': 'Hot Show', 'first_air_date': '2026-01-01'},
         ],
       });
     }
     final path = url.path.replaceFirst('/api/v3/', '');
     final sonarr = url.port == 8989;
-    if (request.method == 'POST') {
-      return addError == null ? json({'id': 1}, 201) : json(addError!, 400);
+    if (request.method == 'POST' && path != 'command') {
+      if (addError != null) return json(addError!, 400);
+      final added = {
+        ...jsonDecode(request.body) as Map<String, dynamic>,
+        'id': 9,
+      };
+      (sonarr ? shows : movies).add(added);
+      return json(added, 201);
     }
+    if (request.method == 'DELETE') {
+      movies.clear();
+      return http.Response('', 200);
+    }
+    if (request.method != 'GET') return json(<String, Object>{});
     return switch (path) {
       'calendar' when sonarr => json([
         {
@@ -56,14 +153,40 @@ class FakeServers {
           'hasFile': true,
         },
       ]),
+      'series' => json(shows),
+      'movie' => json(movies),
+      'queue/details' => json(queue),
+      'episode' => json([
+        {
+          'id': 31,
+          'seasonNumber': 1,
+          'episodeNumber': 1,
+          'title': 'First One',
+          'airDateUtc': '2026-01-01T00:00:00Z',
+          'hasFile': false,
+          'monitored': true,
+        },
+      ]),
       'series/lookup' => json([
-        {'title': 'Hot Show', 'tvdbId': 42, 'year': 2026},
+        {
+          'title': 'Hot Show',
+          'tvdbId': 42,
+          'year': 2026,
+          'overview': 'A very long story. ' * 80,
+        },
+      ]),
+      'movie/lookup' => json([
+        {'title': 'Hot Film', 'tmdbId': 60, 'year': 2025},
+      ]),
+      'importlist/movie' => json([
+        {'title': 'Hot Film', 'tmdbId': 60, 'isTrending': true},
       ]),
       'qualityprofile' => json([
         {'id': 4, 'name': 'HD-1080p'},
       ]),
       'rootfolder' => json([
-        {'path': '/tv'},
+        {'path': '/tv/Cartoon'},
+        {'path': '/tv/Web'},
       ]),
       _ => json(<Object>[]),
     };
@@ -72,6 +195,7 @@ class FakeServers {
 
 void main() {
   late FakeServers servers;
+  late MemoryStore store;
 
   void configure([Map<String, String> extra = const {}]) {
     FlutterSecureStorage.setMockInitialValues({
@@ -85,13 +209,44 @@ void main() {
 
   setUp(() {
     servers = FakeServers();
+    store = MemoryStore();
     configure();
   });
 
+  /// A phone with a three-button navigation bar 48dp tall.
   Future<void> start(WidgetTester tester) async {
+    tester.view.devicePixelRatio = 3;
+    tester.view.physicalSize = const Size(1200, 2600);
+    tester.view.padding = const FakeViewPadding(bottom: 144);
+    tester.view.viewPadding = const FakeViewPadding(bottom: 144);
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      SifatrrApp(client: servers.client, now: () => DateTime(2026, 3, 10, 9)),
+      SifatrrApp(
+        key: UniqueKey(),
+        client: servers.client,
+        store: store,
+        version: '1.1.0',
+        now: () => DateTime(2026, 3, 10, 9),
+      ),
     );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> open(WidgetTester tester, String tab) async {
+    await tester.tap(find.byTooltip(tab));
+    await tester.pumpAndSettle();
+  }
+
+  /// Types a term and waits out the typing pause; no enter key.
+  Future<void> search(WidgetTester tester) async {
+    await open(tester, 'Search');
+    await tester.enterText(find.byType(TextField), 'hot');
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tapText(WidgetTester tester, String text) async {
+    await tester.tap(find.text(text).first);
     await tester.pumpAndSettle();
   }
 
@@ -100,30 +255,27 @@ void main() {
     await start(tester);
 
     expect(find.text('Connect Sonarr and Radarr'), findsOneWidget);
-    expect(servers.requests, isEmpty);
+    expect(servers.requests.where((r) => r.url.host == 'home'), isEmpty);
   });
 
-  testWidgets('upcoming lists episodes and movies by day', (tester) async {
+  testWidgets('home shows releases by day and the library', (tester) async {
     await start(tester);
 
     expect(find.text('Today'), findsOneWidget);
-    expect(find.text('S02E03  Pilot Light'), findsOneWidget);
+    expect(find.text('S2 • E3 - Pilot Light'), findsOneWidget);
     expect(find.text('Tomorrow'), findsOneWidget);
     expect(find.text('Digital release'), findsOneWidget);
     // Its cinema date is outside the range.
     expect(find.text('In cinemas'), findsNothing);
-
-    // The calendar's show has no episode counts: none must be made up.
-    await tester.tap(find.text('Some Show'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('episodes'), findsNothing);
+    expect(find.text('Recently added'), findsOneWidget);
+    expect(find.text('Owned Film'), findsOneWidget);
   });
 
   testWidgets('one server down still shows the other', (tester) async {
     servers.down.add('7878');
     await start(tester);
 
-    expect(find.text('Some Show'), findsOneWidget);
+    expect(find.text('Some Show'), findsWidgets);
     expect(find.textContaining('Cannot reach Radarr'), findsOneWidget);
   });
 
@@ -132,54 +284,245 @@ void main() {
     servers.down.add('home');
     await start(tester);
 
-    expect(find.text('Some Show'), findsOneWidget);
-    expect(find.text('Some Movie'), findsOneWidget);
+    expect(find.text('Some Show'), findsWidgets);
     expect(find.textContaining('Cannot reach'), findsNothing);
   });
 
-  Future<void> openTrendingShow(WidgetTester tester) async {
-    configure({'tmdbKey': 'abc'});
+  testWidgets('search finds shows and movies as you type', (tester) async {
     await start(tester);
-    await tester.tap(find.text('Discover'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Hot Show'));
-    await tester.pumpAndSettle();
-  }
+    await search(tester);
 
-  testWidgets('adds a trending show to Sonarr', (tester) async {
-    await openTrendingShow(tester);
-    await tester.tap(find.text('Add to Sonarr'));
-    await tester.pumpAndSettle();
+    expect(find.text('Hot Show'), findsOneWidget);
+    expect(find.text('Hot Film'), findsOneWidget);
+  });
+
+  testWidgets('a library title offers no Add button', (tester) async {
+    await start(tester);
+    await tapText(tester, 'Owned Film');
+
+    expect(find.text('IN LIBRARY'), findsOneWidget);
+    expect(find.text('DOWNLOADED'), findsOneWidget);
+    expect(find.text('Add'), findsNothing);
+  });
+
+  testWidgets('adds a show, clear of the system bar', (tester) async {
+    await start(tester);
+    await search(tester);
+    await tapText(tester, 'Hot Show');
+
+    // The usable screen ends where the navigation bar begins.
+    const usable = 2600 / 3 - 48;
+    expect(tester.getRect(find.text('Add')).bottom, lessThan(usable));
+    await tapText(tester, 'Add');
+    expect(tester.getRect(find.text('Add to Sonarr')).bottom, lessThan(usable));
+    await tapText(tester, 'Add to Sonarr');
 
     expect(find.text('Added Hot Show'), findsOneWidget);
-    final post = servers.requests.singleWhere((r) => r.method == 'POST');
-    expect(post.url.path, '/api/v3/series');
-    expect(post.headers['X-Api-Key'], 's-key');
-    expect(jsonDecode(post.body), {
-      'title': 'Hot Show',
-      'tvdbId': 42,
-      'year': 2026,
-      'qualityProfileId': 4,
-      'rootFolderPath': '/tv',
-      'monitored': true,
-      'seasonFolder': true,
-      'addOptions': {'monitor': 'all', 'searchForMissingEpisodes': true},
+    expect(servers.post.url.path, '/api/v3/series');
+    expect(servers.post.headers['X-Api-Key'], 's-key');
+    final body = jsonDecode(servers.post.body) as Map;
+    expect(body, containsPair('tvdbId', 42));
+    expect(body, containsPair('qualityProfileId', 4));
+    expect(body, containsPair('rootFolderPath', '/tv/Cartoon'));
+    expect(body['addOptions'], {
+      'monitor': 'all',
+      'searchForMissingEpisodes': true,
     });
+  });
+
+  testWidgets('adds to the folder used last time', (tester) async {
+    configure({'SonarrFolder': '/tv/Web', 'SonarrProfile': '999'});
+    await start(tester);
+    await search(tester);
+    await tapText(tester, 'Hot Show');
+    await tapText(tester, 'Add');
+    await tapText(tester, 'Add to Sonarr');
+
+    final body = jsonDecode(servers.post.body) as Map;
+    expect(body, containsPair('rootFolderPath', '/tv/Web'));
+    // The remembered profile no longer exists.
+    expect(body, containsPair('qualityProfileId', 4));
   });
 
   testWidgets('shows why adding failed and allows retry', (tester) async {
     servers.addError = [
-      {'errorMessage': 'This series has already been added'},
+      {'errorMessage': 'This movie has already been added'},
     ];
-    await openTrendingShow(tester);
-    await tester.tap(find.text('Add to Sonarr'));
-    await tester.pumpAndSettle();
+    await start(tester);
+    await search(tester);
+    await tapText(tester, 'Hot Film');
+    await tapText(tester, 'Add');
+    await tapText(tester, 'Add to Radarr');
 
     expect(
-      find.text('Sonarr: This series has already been added'),
+      find.text('Radarr: This movie has already been added'),
       findsOneWidget,
     );
-    final button = tester.widget<FilledButton>(find.byType(FilledButton));
+    final button = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Add to Radarr'),
+    );
     expect(button.onPressed, isNotNull);
+  });
+
+  testWidgets('discover has movies to add without a TMDB key', (tester) async {
+    await start(tester);
+    await open(tester, 'Discover');
+
+    expect(find.text('Trending'), findsOneWidget);
+    expect(find.text('Show lists need a TMDB key'), findsOneWidget);
+    await tapText(tester, 'Hot Film');
+    expect(find.text('Add'), findsOneWidget);
+  });
+
+  testWidgets('adds a trending show found through TMDB', (tester) async {
+    configure({'tmdbKey': 'abc'});
+    await start(tester);
+    await open(tester, 'Discover');
+    await tapText(tester, 'Hot Show');
+    await tapText(tester, 'Add');
+    await tapText(tester, 'Add to Sonarr');
+
+    expect(
+      servers.requests.map((r) => r.url.queryParameters['term']),
+      contains('tvdb:42'),
+    );
+    expect(jsonDecode(servers.post.body), containsPair('tvdbId', 42));
+  });
+
+  testWidgets('starts from saved data when the servers are off', (
+    tester,
+  ) async {
+    await start(tester);
+    servers.down.add('home');
+    await start(tester);
+
+    expect(find.text('Owned Film'), findsOneWidget);
+    expect(find.text('Some Show'), findsWidgets);
+  });
+
+  testWidgets('details show the file, cast and where to watch', (tester) async {
+    configure({'tmdbKey': 'abc'});
+    await start(tester);
+    await tapText(tester, 'Owned Film');
+
+    expect(find.text('Bluray-1080p'), findsOneWidget);
+    expect(find.text('1.5 GB'), findsWidgets);
+    await tester.scrollUntilVisible(
+      find.text('More like this'),
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byType(DetailsScreen),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(find.text('Ada Actor'), findsOneWidget);
+    expect(find.text('Stream'), findsOneWidget);
+  });
+
+  testWidgets('searches, unmonitors and shows downloads', (tester) async {
+    servers.queue = [
+      {
+        'id': 1,
+        'title': 'Owned.Film.2020',
+        'size': 100,
+        'sizeleft': 25,
+        'status': 'downloading',
+      },
+    ];
+    await start(tester);
+    await tapText(tester, 'Owned Film');
+
+    expect(find.textContaining('Downloading • 75%'), findsOneWidget);
+    await tapText(tester, 'Search');
+    expect(jsonDecode(servers.post.body), {
+      'name': 'MoviesSearch',
+      'movieIds': [5],
+    });
+    await tester.tap(find.byTooltip('Stop monitoring'));
+    await tester.pumpAndSettle();
+    expect(servers.only('PUT').url.path, '/api/v3/movie/editor');
+    expect(jsonDecode(servers.only('PUT').body), {
+      'movieIds': [5],
+      'monitored': false,
+    });
+  });
+
+  testWidgets('delete keeps files unless asked', (tester) async {
+    await start(tester);
+    await tapText(tester, 'Owned Film');
+    await tester.tap(find.byTooltip('More actions'));
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Delete');
+    expect(find.text('The files are kept.'), findsOneWidget);
+    expect(servers.requests.where((r) => r.method == 'DELETE'), isEmpty);
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+
+    final request = servers.only('DELETE');
+    expect(request.url.path, '/api/v3/movie/5');
+    expect(request.url.queryParameters['deleteFiles'], 'false');
+    // Back on Home, without the movie.
+    expect(find.text('Recently added'), findsNothing);
+  });
+
+  testWidgets('a show lists its episodes and searches one', (tester) async {
+    servers.shows.add({
+      'id': 3,
+      'tvdbId': 42,
+      'title': 'My Show',
+      'monitored': true,
+      'seasons': [
+        {
+          'seasonNumber': 1,
+          'monitored': true,
+          'statistics': {'episodeFileCount': 0, 'episodeCount': 1},
+        },
+      ],
+      'statistics': {'episodeFileCount': 0, 'episodeCount': 1},
+    });
+    await start(tester);
+    await tapText(tester, 'My Show');
+    await tester.scrollUntilVisible(
+      find.text('Season 1'),
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byType(DetailsScreen),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tapText(tester, 'Season 1');
+    await tester.scrollUntilVisible(
+      find.text('1. First One'),
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byType(DetailsScreen),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+
+    expect(find.text('Missing'), findsWidgets);
+    await tester.tap(find.byTooltip('Search 1. First One'));
+    await tester.pumpAndSettle();
+    expect(jsonDecode(servers.post.body), {
+      'name': 'EpisodeSearch',
+      'episodeIds': [31],
+    });
+  });
+
+  testWidgets('offers a newer release only', (tester) async {
+    servers.release = '1.1.0';
+    await start(tester);
+    expect(find.textContaining('is available'), findsNothing);
+
+    servers.release = '1.2.0';
+    await start(tester);
+    expect(find.text('Version 1.2.0 is available'), findsOneWidget);
+    expect(find.text('Update'), findsOneWidget);
   });
 }

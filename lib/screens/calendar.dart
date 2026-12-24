@@ -1,0 +1,87 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../data.dart';
+import '../media.dart';
+import '../theme.dart';
+import '../widgets.dart';
+
+/// Every release, grouped by day.
+class CalendarScreen extends StatelessWidget {
+  const CalendarScreen({
+    super.key,
+    required this.releases,
+    required this.now,
+    required this.onOpen,
+  });
+
+  final List<Release> releases;
+  final DateTime now;
+  final void Function(Media) onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Releases')),
+      body: releases.isEmpty
+          ? const Message('Nothing in the next 30 days.')
+          : ListView.builder(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                0,
+                16,
+                MediaQuery.paddingOf(context).bottom + 16,
+              ),
+              itemCount: releases.length,
+              itemBuilder: (context, i) {
+                final item = releases[i];
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (i == 0 || releases[i - 1].day != item.day)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(0, 18, 0, 10),
+                        child: Text(
+                          dayLabel(item.day, now),
+                          style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    Card(
+                      color: surface,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: ListTile(
+                        contentPadding: const EdgeInsets.all(10),
+                        leading: SizedBox(
+                          width: 44,
+                          height: 64,
+                          child: Artwork(
+                            url: item.media.poster,
+                            title: item.media.title,
+                            width: 44,
+                            radius: 8,
+                          ),
+                        ),
+                        title: Text(item.media.title),
+                        subtitle: Text(
+                          item.detail,
+                          style: const TextStyle(color: muted),
+                        ),
+                        trailing: item.downloaded
+                            ? const CheckBadge('Downloaded')
+                            : null,
+                        onTap: () => onOpen(item.media),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+    );
+  }
+}
