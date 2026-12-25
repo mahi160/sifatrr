@@ -3,9 +3,14 @@ import 'package:material_ui/material_ui.dart';
 import '../data.dart';
 import '../jellyfin.dart';
 import '../media.dart';
+import '../theme.dart';
 import '../widgets.dart';
+import 'collections.dart';
+import 'free_space.dart';
 
 enum _Show { everything, downloaded, missing, unwatched }
+
+enum _Sort { added, name, size }
 
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({
@@ -24,7 +29,7 @@ class LibraryScreen extends StatefulWidget {
 class _LibraryScreenState extends State<LibraryScreen> {
   Kind _kind = Kind.all;
   _Show _show = _Show.everything;
-  bool _byName = false;
+  _Sort _sort = _Sort.added;
   String _filter = '';
 
   List<Media> _visible(List<Media> all, WatchIndex watched) {
@@ -40,11 +45,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
             })
           m,
     ];
-    shown.sort(
-      _byName
-          ? (a, b) => a.sortName.compareTo(b.sortName)
-          : (a, b) => b.added.compareTo(a.added),
-    );
+    shown.sort(switch (_sort) {
+      _Sort.added => (a, b) => b.added.compareTo(a.added),
+      _Sort.name => (a, b) => a.sortName.compareTo(b.sortName),
+      _Sort.size => (a, b) => b.sizeOnDisk.compareTo(a.sizeOnDisk),
+    });
     return shown;
   }
 
@@ -55,17 +60,24 @@ class _LibraryScreenState extends State<LibraryScreen> {
       _Show.everything: 'All',
       _Show.downloaded: 'Downloaded',
       _Show.missing: 'Missing',
-      if (jellyfin) _Show.unwatched: 'Unseen',
+      if (jellyfin) _Show.unwatched: 'Unwatched',
     };
     return Column(
       children: [
         KindBar(
           value: _kind,
           onChanged: (k) => setState(() => _kind = k),
-          trailing: IconButton(
-            tooltip: _byName ? 'Sort by date added' : 'Sort by name',
-            icon: Icon(_byName ? Icons.sort_by_alpha : Icons.schedule),
-            onPressed: () => setState(() => _byName = !_byName),
+          trailing: PopupMenuButton<_Sort>(
+            tooltip: 'Sort',
+            color: surface,
+            icon: const Icon(Icons.sort),
+            initialValue: _sort,
+            onSelected: (v) => setState(() => _sort = v),
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: _Sort.added, child: Text('Newest first')),
+              PopupMenuItem(value: _Sort.name, child: Text('By name')),
+              PopupMenuItem(value: _Sort.size, child: Text('Biggest first')),
+            ],
           ),
         ),
         Padding(
@@ -112,7 +124,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       widget.services.watchIndex,
                     ),
                     onOpen: widget.onOpen,
-                    badge: (m) => m.downloaded ? 'Downloaded' : null,
+                    header: _tools(context),
                   ),
                 ),
               ],
@@ -122,4 +134,32 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ],
     );
   }
+
+  Widget _tools(BuildContext context) => ToolRow([
+    if (widget.services.radarr.configured)
+      ToolTile(
+        icon: Icons.collections_bookmark_outlined,
+        title: 'Collections',
+        subtitle: 'Films missing from a set',
+        onTap: () => push(
+          context,
+          (_) => CollectionsScreen(
+            services: widget.services,
+            onOpen: widget.onOpen,
+          ),
+        ),
+      ),
+    ToolTile(
+      icon: Icons.cleaning_services_outlined,
+      title: 'Free up space',
+      subtitle: widget.services.jellyfin.configured
+          ? 'Delete what you have watched'
+          : 'Delete the biggest files',
+      onTap: () => push(
+        context,
+        (_) =>
+            FreeSpaceScreen(services: widget.services, onOpen: widget.onOpen),
+      ),
+    ),
+  ]);
 }

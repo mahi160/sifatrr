@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'data.dart';
+import 'media.dart';
 import 'posters.dart';
 import 'theme.dart';
 import 'updater.dart';
@@ -19,6 +20,7 @@ class WideCard extends StatelessWidget {
     this.chip,
     this.chipIcon,
     this.progress,
+    this.status,
   });
 
   final String? image;
@@ -28,6 +30,9 @@ class WideCard extends StatelessWidget {
   final String? chip;
   final IconData? chipIcon;
   final double? progress;
+
+  /// Said in a second label next to [chip].
+  final Status? status;
 
   static const width = 230.0;
 
@@ -67,9 +72,13 @@ class WideCard extends StatelessWidget {
                         left: 8,
                         right: 8,
                         bottom: 10,
-                        child: Align(
-                          alignment: Alignment.bottomLeft,
-                          child: _Chip(chip!, chipIcon),
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            _Chip(chip!, chipIcon),
+                            if (status != null) _Chip.status(status!),
+                          ],
                         ),
                       ),
                     if (progress != null)
@@ -108,10 +117,12 @@ class WideCard extends StatelessWidget {
 }
 
 class _Chip extends StatelessWidget {
-  const _Chip(this.text, this.icon);
+  const _Chip(this.text, this.icon) : status = null;
+  const _Chip.status(this.status) : text = '', icon = null;
 
   final String text;
   final IconData? icon;
+  final Status? status;
 
   @override
   Widget build(BuildContext context) {
@@ -121,27 +132,28 @@ class _Chip extends StatelessWidget {
         color: Colors.black.withValues(alpha: 0.72),
         borderRadius: BorderRadius.circular(14),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon != null) ...[
-            Icon(
-              icon,
-              size: 14,
-              semanticLabel: icon == Icons.done_all ? 'Downloaded' : null,
+      child: status != null
+          ? StatusLabel(status!, size: 12)
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (icon != null) ...[
+                  Icon(icon, size: 14),
+                  const SizedBox(width: 6),
+                ],
+                Flexible(
+                  child: Text(
+                    text,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(width: 6),
-          ],
-          Flexible(
-            child: Text(
-              text,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-            ),
-          ),
-        ],
-      ),
     );
   }
 }
@@ -276,7 +288,7 @@ class KindBar extends StatelessWidget {
   final Widget? trailing;
 
   static const _kinds = [
-    (Kind.all, 'Media', Icons.video_library_outlined),
+    (Kind.all, 'Everything', Icons.apps),
     (Kind.shows, 'Shows', Icons.tv),
     (Kind.movies, 'Movies', Icons.movie_outlined),
   ];
@@ -369,8 +381,8 @@ class FloatingNav extends StatelessWidget {
 
   static const tabs = [
     ('Home', Icons.home_outlined),
-    ('Discover', Icons.auto_awesome_outlined),
-    ('Library', Icons.checklist_rounded),
+    ('Discover', Icons.explore_outlined),
+    ('Library', Icons.video_library_outlined),
     ('Settings', Icons.settings_outlined),
   ];
 
@@ -421,3 +433,199 @@ class FloatingNav extends StatelessWidget {
     );
   }
 }
+
+/// An icon with its name under it: no action is left to guesswork.
+class LabelledAction extends StatelessWidget {
+  const LabelledAction({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+    this.tooltip,
+    this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+
+  /// Says more than [label] has room for.
+  final String? tooltip;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final tint = onPressed == null ? muted : color ?? Colors.white;
+    final button = InkWell(
+      onTap: onPressed,
+      borderRadius: BorderRadius.circular(20),
+      child: SizedBox(
+        width: 62,
+        height: 52,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 22, color: tint),
+            const SizedBox(height: 2),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  textScaler: TextScaler.noScaling,
+                  style: TextStyle(
+                    color: tint,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    return tooltip == null ? button : Tooltip(message: tooltip, child: button);
+  }
+}
+
+/// A way into another screen, saying what is there.
+class ToolTile extends StatelessWidget {
+  const ToolTile({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.alert = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  /// Something there needs a look.
+  final bool alert;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: surface,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              Icon(icon, size: 22, color: alert ? wanted : accentText),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      subtitle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: alert ? wanted : muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Tiles side by side, equally wide.
+class ToolRow extends StatelessWidget {
+  const ToolRow(this.tiles, {super.key});
+
+  final List<Widget> tiles;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (i, tile) in tiles.indexed) ...[
+              if (i > 0) const SizedBox(width: 10),
+              Expanded(child: tile),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Asks before doing something that cannot be taken back.
+Future<bool> confirm(
+  BuildContext context, {
+  required String title,
+  required String action,
+  String? body,
+}) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: surface,
+        title: Text(title),
+        content: body == null ? null : SingleChildScrollView(child: Text(body)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(action),
+          ),
+        ],
+      ),
+    ) ??
+    false;
+
+/// Opens a page over the tabs.
+void push(BuildContext context, Widget Function(BuildContext) page) =>
+    Navigator.push(context, MaterialPageRoute<void>(builder: page));
+
+/// A sheet as tall as what is in it, scrolling when that is more than fits.
+Future<T?> showOptions<T>(
+  BuildContext context,
+  List<Widget> Function(BuildContext) children,
+) => showModalBottomSheet<T>(
+  context: context,
+  useSafeArea: true,
+  showDragHandle: true,
+  isScrollControlled: true,
+  builder: (context) => SafeArea(
+    child: ListView(
+      shrinkWrap: true,
+      padding: const EdgeInsets.only(bottom: 12),
+      children: children(context),
+    ),
+  ),
+);

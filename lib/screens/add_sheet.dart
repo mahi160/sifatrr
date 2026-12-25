@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../api.dart';
 import '../data.dart';
 import '../media.dart';
+import '../queue.dart';
 import '../settings.dart';
 import '../theme.dart';
 import '../widgets.dart';
@@ -11,6 +13,7 @@ typedef _Options = ({
   List<dynamic> folders,
   int? profile,
   String? folder,
+  bool away,
 });
 
 /// Where and how to add a title. Closes once the server has accepted it.
@@ -39,19 +42,18 @@ class _AddSheetState extends State<AddSheet> {
   bool _search = true;
   String? _error;
 
+  /// The server stopped answering while the sheet was open.
+  bool _lost = false;
+
   Media get media => widget.media;
 
   String get _server => widget.services.arr(movies: media.isMovie).name;
 
   Future<_Options> _loadOptions() async {
-    final arr = widget.services.arr(movies: media.isMovie);
-    final results = await Future.wait([
-      arr.get('qualityprofile'),
-      arr.get('rootfolder'),
-    ]);
-    final last = await lastChoice(arr.name);
-    final profiles = results[0] as List;
-    final folders = results[1] as List;
+    final choices = await widget.services.choices(movies: media.isMovie);
+    final last = await lastChoice(_server);
+    final profiles = choices.profiles;
+    final folders = choices.folders;
     return (
       profiles: profiles,
       folders: folders,
@@ -60,37 +62,63 @@ class _AddSheetState extends State<AddSheet> {
           ? last.profile
           : null,
       folder: folders.any((f) => f['path'] == last.folder) ? last.folder : null,
+      away: choices.away,
     );
   }
 
-  Future<void> _add(int profile, String folder) async {
+  Future<void> _remember(int profile, String folder) async {
+    try {
+      await saveChoice(_server, profile, folder);
+    } catch (_) {
+      // Only the next add's defaults.
+    }
+  }
+
+  Future<void> _add(int profile, String folder, {required bool away}) async {
     setState(() => _error = null);
     final route = ModalRoute.of(context);
     final navigator = Navigator.of(context);
     final added = await widget.changes.run(
       () async {
-        await widget.services.add(media, {
-          'qualityProfileId': profile,
-          'rootFolderPath': folder,
-          'monitored': true,
-          if (media.isMovie) ...{
-            'minimumAvailability': 'released',
-            'addOptions': {'searchForMovie': _search},
-          } else ...{
-            'seasonFolder': true,
-            'addOptions': {
-              'monitor': _monitor,
-              'searchForMissingEpisodes': _search,
-            },
-          },
-        });
-        try {
-          await saveChoice(_server, profile, folder);
-        } catch (_) {
-          // Only the next add's defaults.
+        if (away) {
+          if (!media.isMovie && media.tvdbId == 0) {
+            throw ApiException(
+              'This show cannot be queued: TMDB has no TVDB id for it, and '
+              'Sonarr needs one.',
+            );
+          }
+          await widget.services.queue.put(
+            Waiting.of(
+              media,
+              profile: profile,
+              folder: folder,
+              monitor: _monitor,
+              search: _search,
+            ),
+          );
+        } else {
+          try {
+            await widget.services.add(
+              media,
+              addOptions(
+                isMovie: media.isMovie,
+                profile: profile,
+                folder: folder,
+                monitor: _monitor,
+                search: _search,
+              ),
+            );
+          } on NetworkException {
+            // Offer to queue it; sending checks whether it arrived after all.
+            if (mounted) setState(() => _lost = true);
+            rethrow;
+          }
         }
+        await _remember(profile, folder);
       },
-      done: 'Added ${media.title}',
+      done: away
+          ? '${media.title} will be added once $_server is reachable'
+          : 'Added ${media.title}',
       showError: (error) {
         if (!mounted) return false;
         setState(() => _error = error);
@@ -110,7 +138,7 @@ class _AddSheetState extends State<AddSheet> {
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: media.isMovie ? 320 : 392,
+          height: media.isMovie ? 370 : 442,
           child: Loader<_Options>(load: _loadOptions, builder: _form),
         ),
       ),
@@ -131,6 +159,7 @@ class _AddSheetState extends State<AddSheet> {
         _profile ?? options.profile ?? options.profiles.first['id'] as int;
     final folder =
         _folder ?? options.folder ?? options.folders.first['path'] as String;
+    final away = options.away || _lost;
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
       children: [
@@ -140,6 +169,14 @@ class _AddSheetState extends State<AddSheet> {
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
         ),
+        if (away)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              '$_server is out of reach. This is added once you are connected.',
+              style: const TextStyle(color: wanted, fontSize: 13),
+            ),
+          ),
         const SizedBox(height: 16),
         _dropdown<String>('Folder', folder, {
           for (final f in options.folders) f['path'] as String: f['path'],
@@ -171,8 +208,16 @@ class _AddSheetState extends State<AddSheet> {
         ListenableBuilder(
           listenable: widget.changes,
           builder: (context, _) => FilledButton(
-            onPressed: widget.changes.busy ? null : () => _add(profile, folder),
-            child: Text(widget.changes.busy ? 'Adding…' : 'Add to $_server'),
+            onPressed: widget.changes.busy
+                ? null
+                : () => _add(profile, folder, away: away),
+            child: Text(
+              widget.changes.busy
+                  ? 'Adding…'
+                  : away
+                  ? 'Add when connected'
+                  : 'Add to $_server',
+            ),
           ),
         ),
       ],

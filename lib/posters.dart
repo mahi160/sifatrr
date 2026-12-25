@@ -1,17 +1,17 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'images.dart';
-import 'jellyfin.dart';
+import 'marks.dart';
 import 'media.dart';
 import 'theme.dart';
 
-/// What has been watched, for every poster below it.
-class Watched extends InheritedNotifier<ValueNotifier<WatchIndex>> {
-  const Watched({super.key, required super.notifier, required super.child});
+/// [Marks] for every poster below it.
+class Marked extends InheritedNotifier<ValueNotifier<Marks>> {
+  const Marked({super.key, required super.notifier, required super.child});
 
-  static WatchIndex of(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<Watched>()?.notifier?.value ??
-      WatchIndex.empty;
+  static Marks of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<Marked>()?.notifier?.value ??
+      Marks.empty;
 }
 
 /// A rounded remote image that falls back to the title. TMDB originals are
@@ -85,75 +85,99 @@ class Artwork extends StatelessWidget {
   }
 }
 
-/// Marks a poster as watched.
-class _SeenMark extends StatelessWidget {
-  const _SeenMark();
+Color toneColor(Tone tone) => switch (tone) {
+  Tone.good => good,
+  Tone.busy => busy,
+  Tone.wanted => wanted,
+  Tone.quiet => muted,
+};
+
+/// A coloured dot and the word for it, so nothing rests on an icon or colour.
+class StatusLabel extends StatelessWidget {
+  const StatusLabel(this.status, {super.key, this.size = 11});
+
+  final Status status;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = toneColor(status.tone);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 5),
+        Flexible(
+          child: Text(
+            status.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: color,
+              fontSize: size,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// The one meaning of a tick: watched.
+class WatchedMark extends StatelessWidget {
+  const WatchedMark({super.key, this.size = 24});
+
+  final double size;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 24,
-      height: 24,
+      width: size,
+      height: size,
       decoration: const BoxDecoration(
         color: accent,
         shape: BoxShape.circle,
         boxShadow: [BoxShadow(color: Colors.black45, blurRadius: 6)],
       ),
-      child: const Icon(Icons.visibility, size: 14, semanticLabel: 'Watched'),
-    );
-  }
-}
-
-/// The white double-check that marks a poster.
-class CheckBadge extends StatelessWidget {
-  const CheckBadge(this.label, {super.key});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 36,
-      height: 22,
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 6)],
-      ),
       child: Icon(
-        Icons.done_all,
-        size: 16,
-        color: accent,
-        semanticLabel: label,
+        Icons.check_rounded,
+        size: size * 0.7,
+        color: Colors.white,
+        semanticLabel: 'Watched',
       ),
     );
   }
 }
 
-/// Room under a poster for its text line, which grows with the system font.
-double _metaHeight(BuildContext context) =>
-    14 + MediaQuery.textScalerOf(context).scale(12) * 1.8;
+/// Room under a poster for its two text lines, which grow with the system font.
+double _metaHeight(BuildContext context) {
+  final text = MediaQuery.textScalerOf(context);
+  return 12 + (text.scale(12) + text.scale(11)) * 1.7;
+}
 
-/// Poster with the kind icon and year below it, as tall as its width allows.
+/// Poster with the year and status below it, as tall as its width allows.
 class PosterCard extends StatelessWidget {
   const PosterCard({
     super.key,
     required this.media,
     required this.width,
     required this.onTap,
-    this.badge,
   });
 
   final Media media;
   final double width;
   final VoidCallback onTap;
 
-  /// Label of the check badge; no badge when null.
-  final String? badge;
-
   @override
   Widget build(BuildContext context) {
-    final seen = Watched.of(context).find(media);
+    final marks = Marked.of(context);
+    final seen = marks.watched.find(media);
+    final status = marks.statusOf(media);
     return SizedBox(
       width: width,
       child: Semantics(
@@ -169,7 +193,6 @@ class PosterCard extends StatelessWidget {
                 width: width,
                 height: width * 1.5,
                 child: Stack(
-                  clipBehavior: Clip.none,
                   fit: StackFit.expand,
                   children: [
                     Artwork(
@@ -178,28 +201,22 @@ class PosterCard extends StatelessWidget {
                       width: width,
                     ),
                     if (seen?.played ?? false)
-                      const Positioned(top: 6, right: 6, child: _SeenMark())
+                      const Positioned(top: 6, right: 6, child: WatchedMark())
                     else if ((seen?.progress ?? 0) > 0 && media.isMovie)
                       Positioned(
                         left: 8,
                         right: 8,
-                        bottom: 12,
+                        bottom: 8,
                         child: LinearProgressIndicator(
                           value: seen!.progress,
                           minHeight: 4,
                           backgroundColor: Colors.black54,
                         ),
                       ),
-                    if (badge != null)
-                      Positioned(
-                        bottom: -9,
-                        left: (width - 36) / 2,
-                        child: CheckBadge(badge!),
-                      ),
                   ],
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 8),
               Row(
                 children: [
                   Icon(
@@ -220,6 +237,7 @@ class PosterCard extends StatelessWidget {
                   ),
                 ],
               ),
+              if (status != null) StatusLabel(status),
             ],
           ),
         ),
@@ -229,16 +247,10 @@ class PosterCard extends StatelessWidget {
 }
 
 class PosterRail extends StatelessWidget {
-  const PosterRail({
-    super.key,
-    required this.items,
-    required this.onOpen,
-    this.badge,
-  });
+  const PosterRail({super.key, required this.items, required this.onOpen});
 
   final List<Media> items;
   final void Function(Media) onOpen;
-  final String? Function(Media)? badge;
 
   @override
   Widget build(BuildContext context) {
@@ -253,7 +265,6 @@ class PosterRail extends StatelessWidget {
         itemBuilder: (context, i) => PosterCard(
           media: items[i],
           width: width,
-          badge: badge?.call(items[i]),
           onTap: () => onOpen(items[i]),
         ),
       ),
@@ -267,40 +278,48 @@ class PosterGrid extends StatelessWidget {
     super.key,
     required this.items,
     required this.onOpen,
-    this.badge,
+    this.header,
   });
 
   final List<Media> items;
   final void Function(Media) onOpen;
-  final String? Function(Media)? badge;
+
+  /// Scrolls away with the grid.
+  final Widget? header;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = (constraints.maxWidth - 32 - 20) / 3;
-        return GridView.builder(
+        return CustomScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          padding: EdgeInsets.fromLTRB(
-            16,
-            12,
-            16,
-            MediaQuery.paddingOf(context).bottom + 16,
-          ),
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 3,
-            mainAxisExtent: width * 1.5 + _metaHeight(context),
-            crossAxisSpacing: 10,
-            mainAxisSpacing: 14,
-          ),
-          itemCount: items.length,
-          itemBuilder: (context, i) => PosterCard(
-            media: items[i],
-            width: width,
-            badge: badge?.call(items[i]),
-            onTap: () => onOpen(items[i]),
-          ),
+          slivers: [
+            if (header != null) SliverToBoxAdapter(child: header),
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                12,
+                16,
+                MediaQuery.paddingOf(context).bottom + 16,
+              ),
+              sliver: SliverGrid.builder(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 3,
+                  mainAxisExtent: width * 1.5 + _metaHeight(context),
+                  crossAxisSpacing: 10,
+                  mainAxisSpacing: 14,
+                ),
+                itemCount: items.length,
+                itemBuilder: (context, i) => PosterCard(
+                  media: items[i],
+                  width: width,
+                  onTap: () => onOpen(items[i]),
+                ),
+              ),
+            ),
+          ],
         );
       },
     );

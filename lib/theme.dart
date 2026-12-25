@@ -9,6 +9,11 @@ const surface = Color(0xFF221F25);
 const outline = Color(0xFF3E3943);
 const muted = Color(0xFF9C97A2);
 
+// What a status says: here, on its way, wanted.
+const good = Color(0xFF45C486);
+const busy = Color(0xFF5AA9FF);
+const wanted = Color(0xFFF0A63A);
+
 ThemeData buildTheme() {
   final colors =
       ColorScheme.fromSeed(

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../data.dart';
 import '../media.dart';
+import '../models.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
@@ -11,11 +12,13 @@ class Downloads extends StatefulWidget {
     super.key,
     required this.media,
     required this.services,
+    required this.changes,
     required this.onFinished,
   });
 
   final Media media;
   final Services services;
+  final Changes changes;
 
   /// A download left the queue, so the library has probably changed.
   final VoidCallback onFinished;
@@ -25,7 +28,7 @@ class Downloads extends StatefulWidget {
 }
 
 class _DownloadsState extends State<Downloads> with Polling {
-  List<Map<String, dynamic>> _items = const [];
+  List<Download> _items = const [];
 
   @override
   Duration get every => const Duration(seconds: 5);
@@ -33,16 +36,11 @@ class _DownloadsState extends State<Downloads> with Polling {
   @override
   Future<void> poll() async {
     try {
-      // A season pack is listed once per episode.
-      final unique = <Object?, Map<String, dynamic>>{
-        for (final record in await widget.services.queue(widget.media))
-          record['downloadId'] ?? record['id']: record,
-      };
+      final items = await widget.services.downloadsOf(widget.media);
       if (!mounted) return;
-      final finished = _items.any(
-        (old) => !unique.containsKey(old['downloadId'] ?? old['id']),
-      );
-      setState(() => _items = unique.values.toList());
+      final keys = {for (final d in items) d.key};
+      final finished = _items.any((old) => !keys.contains(old.key));
+      setState(() => _items = items);
       if (finished) widget.onFinished();
     } catch (_) {
       // Server errors already show where the library loads.
@@ -56,73 +54,151 @@ class _DownloadsState extends State<Downloads> with Polling {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SectionHeader('Downloading'),
-        for (final item in _items) _Download(item),
+        for (final item in _items)
+          DownloadCard(
+            item,
+            onTap: () async {
+              await manageDownload(
+                context,
+                widget.services,
+                widget.changes,
+                item,
+              );
+              if (mounted) await pollNow();
+            },
+          ),
       ],
     );
   }
 }
 
-class _Download extends StatelessWidget {
-  const _Download(this.item);
+class DownloadCard extends StatelessWidget {
+  const DownloadCard(this.download, {super.key, required this.onTap});
 
-  final Map<String, dynamic> item;
+  final Download download;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final size = (item['size'] as num?)?.toDouble() ?? 0;
-    final left = (item['sizeleft'] as num?)?.toDouble() ?? size;
-    final done = size > 0 ? (1 - left / size).clamp(0.0, 1.0) : 0.0;
-    final problem =
-        item['errorMessage'] as String? ??
-        (item['statusMessages'] as List?)?.firstOrNull?['title'] as String?;
-    final state = switch (item['status']) {
-      'downloading' => 'Downloading',
-      'queued' => 'Queued',
-      'paused' => 'Paused',
-      'completed' => 'Waiting to import',
-      'delay' => 'Delayed',
-      _ => 'Needs attention',
-    };
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
+    final d = download;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Material(
         color: surface,
         borderRadius: BorderRadius.circular(16),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            item['title'] as String? ?? '',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-          ),
-          const SizedBox(height: 8),
-          LinearProgressIndicator(value: done),
-          const SizedBox(height: 8),
-          Text(
-            [
-              state,
-              '${(done * 100).round()}%',
-              if (size > 0) formatSize(size.round()),
-              if (item['timeleft'] case final String time) '$time left',
-            ].join(' • '),
-            style: const TextStyle(color: muted, fontSize: 12),
-          ),
-          if (problem != null)
-            Text(
-              problem,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.error,
-                fontSize: 12,
-              ),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(16),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        [
+                          d.title,
+                          if (d.detail.isNotEmpty) d.detail,
+                        ].join(' • '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right, size: 18, color: muted),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                LinearProgressIndicator(
+                  value: d.done,
+                  color: d.stuck ? wanted : busy,
+                  backgroundColor: outline,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  d.progressText,
+                  style: TextStyle(
+                    color: d.stuck ? wanted : muted,
+                    fontSize: 12,
+                  ),
+                ),
+                if (d.problems.firstOrNull case final problem?)
+                  Text(
+                    problem,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: muted, fontSize: 12),
+                  ),
+              ],
             ),
-        ],
+          ),
+        ),
       ),
     );
   }
+}
+
+/// Everything about one download, and the two ways to give up on it.
+Future<void> manageDownload(
+  BuildContext context,
+  Services services,
+  Changes changes,
+  Download download,
+) async {
+  final server = services.arr(movies: download.isMovie).name;
+  final blocklist = await showOptions<bool>(
+    context,
+    (context) => [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              download.title,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 4),
+            Text(download.release, style: const TextStyle(color: muted)),
+            const SizedBox(height: 4),
+            Text(download.progressText),
+            for (final problem in download.problems)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(problem, style: const TextStyle(color: wanted)),
+              ),
+          ],
+        ),
+      ),
+      ListTile(
+        leading: const Icon(Icons.autorenew),
+        title: const Text('Remove and find another'),
+        subtitle: Text('$server will not pick this release again'),
+        onTap: () => Navigator.pop(context, true),
+      ),
+      ListTile(
+        leading: const Icon(Icons.delete_outline),
+        title: const Text('Remove'),
+        subtitle: const Text('Cancels the download'),
+        onTap: () => Navigator.pop(context, false),
+      ),
+    ],
+  );
+  if (blocklist == null || !context.mounted) return;
+  final sure = await confirm(
+    context,
+    title: 'Remove this download?',
+    body: 'What has been downloaded so far is deleted.',
+    action: 'Remove download',
+  );
+  if (!sure) return;
+  await changes.run(
+    () => services.removeDownload(download, blocklist: blocklist),
+    done: 'Removed ${download.title}',
+  );
 }

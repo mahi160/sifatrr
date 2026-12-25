@@ -6,7 +6,10 @@ import '../media.dart';
 import '../theme.dart';
 import '../updater.dart';
 import '../widgets.dart';
+import 'activity.dart';
 import 'calendar.dart';
+import 'history.dart';
+import 'waiting.dart';
 import 'watching.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -45,6 +48,8 @@ class _HomeScreenState extends State<HomeScreen> {
               ...widget.services.calendars,
               ...widget.services.libraries,
               ...widget.services.watching,
+              ...widget.services.queues,
+              ...widget.services.healths,
             ],
             builder: _content,
           ),
@@ -61,7 +66,6 @@ class _HomeScreenState extends State<HomeScreen> {
     final owned = widget.services.owned.where(_kind.includes).toList();
     final recent = owned.toList()..sort((a, b) => b.added.compareTo(a.added));
     final missing = recent.where((m) => m.missing).take(20).toList();
-    String? badge(Media m) => m.downloaded ? 'Downloaded' : null;
     final services = widget.services;
     bool ofKind(JellyItem i) =>
         _kind == Kind.all || (_kind == Kind.movies) == i.isMovie;
@@ -80,6 +84,20 @@ class _HomeScreenState extends State<HomeScreen> {
           margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
         ),
         Errors(errors),
+        ToolRow([
+          _activity(),
+          if (jellyfin)
+            ToolTile(
+              icon: Icons.history,
+              title: 'History',
+              subtitle: 'What you watched',
+              onTap: () => push(
+                context,
+                (_) => HistoryScreen(services: services, onOpen: widget.onOpen),
+              ),
+            ),
+        ]),
+        WaitingSection(services: services, kind: _kind, onOpen: widget.onOpen),
         if (jellyfin) ...[
           NowPlaying(
             services: services,
@@ -142,26 +160,44 @@ class _HomeScreenState extends State<HomeScreen> {
                 title: releases[i].media.title,
                 detail: releases[i].detail,
                 chip: dayLabel(releases[i].day, widget.now()),
-                chipIcon: releases[i].downloaded
-                    ? Icons.done_all
-                    : Icons.event_outlined,
+                chipIcon: Icons.event_outlined,
+                status: releases[i].downloaded
+                    ? (label: 'Downloaded', tone: Tone.good)
+                    : null,
                 onTap: () => widget.onOpen(releases[i].media),
               ),
             ),
           ),
         if (recent.isNotEmpty) ...[
           const SectionHeader('Recently added', subtitle: 'In your library'),
-          PosterRail(
-            items: recent.take(20).toList(),
-            onOpen: widget.onOpen,
-            badge: badge,
-          ),
+          PosterRail(items: recent.take(20).toList(), onOpen: widget.onOpen),
         ],
         if (missing.isNotEmpty) ...[
           const SectionHeader('Missing', subtitle: 'Monitored, not downloaded'),
           PosterRail(items: missing, onOpen: widget.onOpen),
         ],
       ],
+    );
+  }
+
+  Widget _activity() {
+    final services = widget.services;
+    final downloading = services.downloads.length;
+    final stuck = services.downloads.where((d) => d.stuck).length;
+    final problems = services.problems.length + stuck;
+    return ToolTile(
+      icon: Icons.downloading,
+      title: 'Activity',
+      subtitle: [
+        if (downloading > 0) '$downloading downloading',
+        if (problems > 0) '$problems ${problems == 1 ? 'problem' : 'problems'}',
+        if (downloading == 0 && problems == 0) 'Downloads and storage',
+      ].join(' • '),
+      alert: problems > 0,
+      onTap: () => push(
+        context,
+        (_) => ActivityScreen(services: services, onOpen: widget.onOpen),
+      ),
     );
   }
 }

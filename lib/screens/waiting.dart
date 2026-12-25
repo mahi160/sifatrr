@@ -1,0 +1,88 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../data.dart';
+import '../media.dart';
+import '../queue.dart';
+import '../theme.dart';
+import '../widgets.dart';
+
+/// Titles queued while a server was out of reach.
+class WaitingSection extends StatelessWidget {
+  const WaitingSection({
+    super.key,
+    required this.services,
+    required this.kind,
+    required this.onOpen,
+  });
+
+  final Services services;
+  final Kind kind;
+  final void Function(Media) onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final queue = services.queue;
+    return ListenableBuilder(
+      listenable: queue,
+      builder: (context, _) {
+        final items = [
+          for (final w in queue.items)
+            if (kind.includes(w.media)) w,
+        ];
+        if (items.isEmpty) return const SizedBox.shrink();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SectionHeader(
+              'Waiting to be added',
+              subtitle: 'Sent once the server is reachable',
+            ),
+            for (final w in items) _row(queue, w),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _row(AddQueue queue, Waiting w) {
+    final error = w.error;
+    return ListTile(
+      contentPadding: const EdgeInsets.only(left: 16, right: 4),
+      leading: SizedBox(
+        width: 40,
+        height: 58,
+        child: Artwork(
+          url: w.media.poster,
+          title: w.title,
+          width: 40,
+          radius: 8,
+        ),
+      ),
+      title: Text(w.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Text(
+        error ?? w.folder,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: error == null ? muted : wanted, fontSize: 12),
+      ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (error != null)
+            LabelledAction(
+              icon: Icons.refresh,
+              label: 'Retry',
+              onPressed: () => queue.retry(w),
+            ),
+          LabelledAction(
+            icon: Icons.close,
+            label: 'Remove',
+            tooltip: 'Remove ${w.title}',
+            onPressed: () => queue.remove(w),
+          ),
+        ],
+      ),
+      onTap: () => onOpen(w.media),
+    );
+  }
+}

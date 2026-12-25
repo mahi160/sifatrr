@@ -5,6 +5,7 @@ import '../jellyfin.dart';
 import '../media.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'releases.dart';
 
 /// A show's seasons; open one to see and manage its episodes.
 class Seasons extends StatefulWidget {
@@ -87,6 +88,33 @@ class _SeasonsState extends State<Seasons> {
   /// Null while another change is running, which disables the button.
   VoidCallback? _change(Future<void> Function() action, [String? done]) =>
       widget.changes.busy ? null : () => widget.changes.run(action, done: done);
+
+  void _releases(String what, {int? season, int? episode}) => push(
+    context,
+    (_) => ReleasesScreen(
+      media: widget.media,
+      services: services,
+      season: season,
+      episode: episode,
+      what: what,
+    ),
+  );
+
+  /// The things to do with a season or an episode, by name.
+  Widget _menu(String what, List<(String, VoidCallback?)> actions) =>
+      PopupMenuButton<VoidCallback>(
+        tooltip: '$what options',
+        color: surface,
+        onSelected: (action) => action(),
+        itemBuilder: (_) => [
+          for (final (label, action) in actions)
+            PopupMenuItem(
+              value: action,
+              enabled: action != null,
+              child: Text(label),
+            ),
+        ],
+      );
 
   /// Slivers, so a season of hundreds only builds the rows near the screen.
   @override
@@ -175,34 +203,33 @@ class _SeasonsState extends State<Seasons> {
                   if (_seenIn(number) case final seen when seen > 0)
                     '$seen watched',
                   if (size > 0) formatSize(size),
+                  if (!monitored) 'not monitored',
                 ].join(' • '),
                 style: const TextStyle(color: muted, fontSize: 12),
               ),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  IconButton(
-                    tooltip: 'Search $name',
-                    icon: const Icon(Icons.search),
-                    onPressed: _change(
-                      () => services.searchSeason(widget.media, number),
-                      'Searching $name',
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: monitored ? 'Unmonitor $name' : 'Monitor $name',
-                    icon: Icon(
-                      monitored ? Icons.bookmark : Icons.bookmark_border,
-                      color: monitored ? accent : null,
-                    ),
-                    onPressed: _change(
-                      () => services.setSeasonMonitored(
-                        widget.media,
-                        number,
-                        !monitored,
+                  _menu(name, [
+                    (
+                      'Search automatically',
+                      _change(
+                        () => services.searchSeason(widget.media, number),
+                        'Searching $name',
                       ),
                     ),
-                  ),
+                    ('Choose a release', () => _releases(name, season: number)),
+                    (
+                      monitored ? 'Stop monitoring' : 'Monitor',
+                      _change(
+                        () => services.setSeasonMonitored(
+                          widget.media,
+                          number,
+                          !monitored,
+                        ),
+                      ),
+                    ),
+                  ]),
                   Icon(open ? Icons.expand_less : Icons.expand_more),
                   const SizedBox(width: 8),
                 ],
@@ -261,6 +288,7 @@ class _SeasonsState extends State<Seasons> {
           state,
           if (seen != null && !seen.played && seen.progress > 0)
             '${(seen.progress * 100).round()}% watched',
+          if (!monitored) 'not monitored',
         ].join(' • '),
         style: TextStyle(color: state == 'Missing' ? accentText : muted),
       ),
@@ -272,36 +300,36 @@ class _SeasonsState extends State<Seasons> {
               tooltip: seen.played
                   ? 'Mark $title unwatched'
                   : 'Mark $title watched',
-              iconSize: 20,
-              icon: Icon(
-                seen.played ? Icons.visibility : Icons.visibility_outlined,
-                color: seen.played ? accent : muted,
-              ),
+              icon: seen.played
+                  ? const WatchedMark(size: 22)
+                  : const Icon(Icons.radio_button_unchecked, color: muted),
               onPressed: _change(
                 () => services.setPlayed(seen.id, !seen.played),
               ),
             ),
-          IconButton(
-            tooltip: 'Search $title',
-            iconSize: 20,
-            icon: const Icon(Icons.search),
-            onPressed: _change(
-              () => services.searchEpisode(widget.media, id),
-              'Searching episode ${episode['episodeNumber']}',
+          _menu(title, [
+            (
+              'Search automatically',
+              _change(
+                () => services.searchEpisode(widget.media, id),
+                'Searching episode ${episode['episodeNumber']}',
+              ),
             ),
-          ),
-          IconButton(
-            tooltip: monitored ? 'Unmonitor $title' : 'Monitor $title',
-            iconSize: 20,
-            icon: Icon(
-              monitored ? Icons.bookmark : Icons.bookmark_border,
-              color: monitored ? accent : null,
+            (
+              'Choose a release',
+              () => _releases(
+                'S${episode['seasonNumber']} • E${episode['episodeNumber']}',
+                episode: id,
+              ),
             ),
-            onPressed: _change(() async {
-              await services.setEpisodeMonitored(id, !monitored);
-              episode['monitored'] = !monitored;
-            }),
-          ),
+            (
+              monitored ? 'Stop monitoring' : 'Monitor',
+              _change(() async {
+                await services.setEpisodeMonitored(id, !monitored);
+                episode['monitored'] = !monitored;
+              }),
+            ),
+          ]),
         ],
       ),
       onTap: () {

@@ -73,7 +73,13 @@ class CalendarScreen extends StatelessWidget {
                           style: const TextStyle(color: muted),
                         ),
                         trailing: item.downloaded
-                            ? const CheckBadge('Downloaded')
+                            ? const SizedBox(
+                                width: 92,
+                                child: StatusLabel((
+                                  label: 'Downloaded',
+                                  tone: Tone.good,
+                                )),
+                              )
                             : null,
                         onTap: () => onOpen(item.media),
                       ),

@@ -1,17 +1,19 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
-import 'package:http/io_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'data.dart';
+import 'device.dart';
 import 'images.dart';
-import 'jellyfin.dart';
+import 'marks.dart';
 import 'media.dart';
+import 'models.dart';
+import 'queue.dart';
 import 'screens/details.dart';
 import 'screens/discover.dart';
 import 'screens/home.dart';
@@ -31,11 +33,15 @@ Future<void> main() async {
   final info = await PackageInfo.fromPlatform();
   unawaited(store.trim('images', 200 << 20));
   unawaited(store.trim('data', 30 << 20));
-  // An address left behind by a change of network fails soon, not in 30 seconds.
-  final client = IOClient(
-    HttpClient()..connectionTimeout = const Duration(seconds: 8),
+  runApp(
+    TrakrrApp(
+      client: newClient(),
+      store: store,
+      queueStore: await queueStore(),
+      device: AndroidDevice(),
+      version: info.version,
+    ),
   );
-  runApp(TrakrrApp(client: client, store: store, version: info.version));
 }
 
 class TrakrrApp extends StatefulWidget {
@@ -43,12 +49,16 @@ class TrakrrApp extends StatefulWidget {
     super.key,
     required this.client,
     required this.store,
+    required this.queueStore,
+    required this.device,
     required this.version,
     this.now = DateTime.now,
   });
 
   final http.Client client;
   final Store store;
+  final QueueStore queueStore;
+  final Device device;
   final String version;
   final DateTime Function() now;
 
@@ -57,12 +67,15 @@ class TrakrrApp extends StatefulWidget {
 }
 
 class _TrakrrAppState extends State<TrakrrApp> {
-  // Above the navigator, so pushed pages see it too.
-  final _watched = ValueNotifier(WatchIndex.empty);
+  // Above the navigator, so pushed pages see these too.
+  final _marks = ValueNotifier(Marks.empty);
+  final _opening = ValueNotifier(false);
+  final _messenger = GlobalKey<ScaffoldMessengerState>();
 
   @override
   void dispose() {
-    _watched.dispose();
+    _marks.dispose();
+    _opening.dispose();
     super.dispose();
   }
 
@@ -71,11 +84,12 @@ class _TrakrrAppState extends State<TrakrrApp> {
     return Images(
       store: widget.store,
       client: widget.client,
-      child: Watched(
-        notifier: _watched,
+      child: Marked(
+        notifier: _marks,
         child: MaterialApp(
           title: 'Trakrr',
           theme: buildTheme(),
+          scaffoldMessengerKey: _messenger,
           builder: (context, child) => AnnotatedRegion(
             value: SystemUiOverlayStyle.light.copyWith(
               statusBarColor: Colors.transparent,
@@ -83,14 +97,34 @@ class _TrakrrAppState extends State<TrakrrApp> {
               systemNavigationBarIconBrightness: Brightness.light,
               systemNavigationBarContrastEnforced: false,
             ),
-            child: child!,
+            child: Stack(
+              children: [
+                child!,
+                // Looking a title up can take a while, from any page.
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: MediaQuery.paddingOf(context).top,
+                  child: ValueListenableBuilder(
+                    valueListenable: _opening,
+                    builder: (context, opening, _) => opening
+                        ? const LinearProgressIndicator()
+                        : const SizedBox.shrink(),
+                  ),
+                ),
+              ],
+            ),
           ),
           home: Shell(
             client: widget.client,
             store: widget.store,
+            queueStore: widget.queueStore,
+            device: widget.device,
             version: widget.version,
             now: widget.now,
-            watched: _watched,
+            marks: _marks,
+            opening: _opening,
+            messenger: _messenger,
           ),
         ),
       ),
@@ -105,16 +139,24 @@ class Shell extends StatefulWidget {
     super.key,
     required this.client,
     required this.store,
+    required this.queueStore,
+    required this.device,
     required this.version,
     required this.now,
-    required this.watched,
+    required this.marks,
+    required this.opening,
+    required this.messenger,
   });
 
   final http.Client client;
   final Store store;
+  final QueueStore queueStore;
+  final Device device;
   final String version;
   final DateTime Function() now;
-  final ValueNotifier<WatchIndex> watched;
+  final ValueNotifier<Marks> marks;
+  final ValueNotifier<bool> opening;
+  final GlobalKey<ScaffoldMessengerState> messenger;
 
   @override
   State<Shell> createState() => _ShellState();
@@ -136,7 +178,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   final _visited = {0};
   // Bumping this rebuilds the tabs around new settings.
   int _version = 0;
-  final _opening = ValueNotifier(false);
+  late final _queue = AddQueue(widget.queueStore);
+
+  /// What the marks and the widget are built from.
+  Listenable? _sources;
+  Timer? _sender;
+  int _pending = 0;
+  String? _upcoming;
   final _query = TextEditingController();
   final _searchFocus = FocusNode();
 
@@ -147,32 +195,119 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _networkChanges = _networks.receiveBroadcastStream().listen(
       (_) => _reconnect(),
     );
-    Settings.load().then(
-      _apply,
-      // Unreadable storage (e.g. restored backup): start over in Settings.
-      onError: (Object _) => _apply(Settings({})),
-    );
+    _queue.addListener(_queueChanged);
+    // While the app is open; the background task covers the rest.
+    _sender = Timer.periodic(const Duration(seconds: 30), (_) {
+      final state = WidgetsBinding.instance.lifecycleState;
+      if (state == null || state == AppLifecycleState.resumed) _send();
+    });
+    _start();
     _updater.check();
+  }
+
+  Future<void> _start() async {
+    Settings settings;
+    try {
+      settings = await Settings.load();
+    } catch (_) {
+      // Unreadable storage (e.g. restored backup): start over in Settings.
+      settings = Settings({});
+    }
+    try {
+      await _queue.load();
+    } catch (_) {
+      // Nothing waiting that can be read.
+    }
+    _apply(settings);
+    await _send();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _networkChanges?.cancel();
-    _opening.dispose();
+    _sender?.cancel();
+    _sources?.removeListener(_publish);
+    _queue.dispose();
     _query.dispose();
     _searchFocus.dispose();
-    if (_services?.jellyfin.configured ?? false) {
-      _services!.watched.removeListener(_publishWatched);
-    }
     super.dispose();
   }
 
-  void _publishWatched() {
+  void _publish() {
+    if (!mounted) return;
+    final services = _services!;
+    final downloads = services.downloads;
+    Set<String> ids(bool Function(Download) test) => {
+      for (final d in downloads.where(test))
+        for (final id in d.titleIds) Marks.idOf(d.isMovie, id),
+    };
+    widget.marks.value = Marks(
+      watched: services.watchIndex,
+      owned: services.owned,
+      downloading: ids((d) => !d.stuck),
+      stuck: ids((d) => d.stuck),
+      waiting: _queue.keys,
+    );
+    _publishUpcoming(services);
+  }
+
+  void _publishUpcoming(Services services) {
+    if (services.calendars.any((c) => c.data == null)) return;
+    final json = jsonEncode([
+      for (final r in services.releases.take(30))
+        {
+          'day': r.day.toIso8601String().substring(0, 10),
+          'title': r.media.title,
+          'detail': r.detail,
+          'downloaded': r.downloaded,
+        },
+    ]);
+    if (json == _upcoming) return;
+    _upcoming = json;
+    // The widget is a nicety; failing to update it is not worth a message.
+    widget.device.upcoming(json).ignore();
+  }
+
+  void _queueChanged() {
+    final pending = _queue.items.where((w) => w.error == null).length;
+    final more = pending > _pending;
+    if ((pending > 0) != (_pending > 0)) {
+      widget.device.watchQueue(pending > 0).ignore();
+    }
+    _pending = pending;
+    if (more) {
+      widget.device.askToNotify().ignore();
+      // Not from inside the change that is being reported.
+      scheduleMicrotask(_send);
+    }
+    if (_services != null) _publish();
+  }
+
+  /// Adds what was waiting, if the servers can be reached now.
+  Future<void> _send() async {
     final services = _services;
-    widget.watched.value = services != null && services.jellyfin.configured
-        ? services.watched.data ?? WatchIndex.empty
-        : WatchIndex.empty;
+    if (services == null || !mounted) return;
+    // The background task may have dealt with some.
+    await _queue.load();
+    if (!_queue.pending) return;
+    final sent = await _queue.send(services);
+    if (!mounted || sent.isEmpty) return;
+    for (final movies in {for (final s in sent) s.title.isMovie}) {
+      services.library(movies: movies).load(force: true);
+    }
+    widget.messenger.currentState?.showSnackBar(
+      SnackBar(
+        content: Text(
+          [
+            for (final (:title, :error) in sent)
+              error == null
+                  ? 'Added ${title.title}'
+                  : 'Could not add ${title.title}: $error',
+          ].join('\n'),
+        ),
+      ),
+    );
   }
 
   @override
@@ -186,27 +321,45 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   void _reconnect() {
     _services?.reconnect();
     _services?.refreshStale();
+    _send();
   }
 
   void _apply(Settings settings) {
     if (!mounted) return;
-    if (_services?.jellyfin.configured ?? false) {
-      _services!.watched.removeListener(_publishWatched);
-    }
+    _sources?.removeListener(_publish);
+    final services = Services(
+      settings,
+      widget.client,
+      store: widget.store,
+      queue: _queue,
+      version: widget.version,
+      now: widget.now,
+    );
     setState(() {
       _settings = settings;
-      _services = Services(
-        settings,
-        widget.client,
-        store: widget.store,
-        version: widget.version,
-        now: widget.now,
-      );
+      _services = services;
       _version++;
     });
-    _publishWatched();
-    if (_services!.jellyfin.configured) {
-      _services!.watched.addListener(_publishWatched);
+    _upcoming = null;
+    _sources = Listenable.merge([
+      ...services.libraries,
+      ...services.calendars,
+      ...services.queues,
+      if (services.jellyfin.configured) services.watched,
+    ])..addListener(_publish);
+    _publish();
+    _remember(services);
+  }
+
+  /// Saves folders and qualities now, for adding while away later.
+  Future<void> _remember(Services services) async {
+    for (final movies in [true, false]) {
+      if (!services.arr(movies: movies).configured) continue;
+      try {
+        await services.choices(movies: movies);
+      } catch (_) {
+        // Next time.
+      }
     }
   }
 
@@ -226,13 +379,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   Future<void> _open(Media tapped) async {
-    if (_opening.value) return;
+    if (widget.opening.value) return;
     // Otherwise the keyboard returns when the title page closes.
     FocusManager.instance.primaryFocus?.unfocus();
     final services = _services!;
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context);
-    _opening.value = true;
+    widget.opening.value = true;
     final Media? media;
     try {
       media = await services.resolve(tapped);
@@ -240,7 +393,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       messenger.showSnackBar(SnackBar(content: Text('$e')));
       return;
     } finally {
-      if (mounted) _opening.value = false;
+      if (mounted) widget.opening.value = false;
     }
     if (media == null) {
       // No id match: let the user choose from a title search.
@@ -266,6 +419,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         settings: _settings!,
         client: widget.client,
         store: widget.store,
+        queue: _queue,
         updater: _updater,
         onSaved: _saved,
       );
@@ -322,23 +476,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         extendBody: true,
         body: SafeArea(
           bottom: false,
-          child: Stack(
+          child: IndexedStack(
+            index: _tab,
             children: [
-              IndexedStack(
-                index: _tab,
-                children: [
-                  for (var i = 0; i <= _search; i++)
-                    _visited.contains(i)
-                        ? _page(i, services)
-                        : const SizedBox.shrink(),
-                ],
-              ),
-              ValueListenableBuilder(
-                valueListenable: _opening,
-                builder: (context, opening, _) => opening
-                    ? const LinearProgressIndicator()
+              for (var i = 0; i <= _search; i++)
+                _visited.contains(i)
+                    ? _page(i, services)
                     : const SizedBox.shrink(),
-              ),
             ],
           ),
         ),

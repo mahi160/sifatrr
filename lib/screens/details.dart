@@ -4,11 +4,13 @@ import '../data.dart';
 import '../extras.dart';
 import '../jellyfin.dart';
 import '../media.dart';
+import '../models.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'add_sheet.dart';
 import 'details_widgets.dart';
 import 'downloads.dart';
+import 'releases.dart';
 import 'seasons.dart';
 import 'watching.dart';
 
@@ -34,7 +36,6 @@ class _DetailsScreenState extends State<DetailsScreen> {
   String? _extrasError;
   List<Person> _radarrCast = const [];
   bool _expanded = false;
-  bool _opening = false;
   final _changes = Changes();
 
   bool get _busy => _changes.busy;
@@ -65,6 +66,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
     super.initState();
     _library.load();
     if (services.jellyfin.configured) services.watched.load();
+    if (_collectionId != null) services.collections.load();
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadExtras());
   }
 
@@ -87,6 +89,25 @@ class _DetailsScreenState extends State<DetailsScreen> {
       }
     }
   }
+
+  /// The film series a movie belongs to.
+  int? get _collectionId {
+    if (!widget.media.isMovie || !services.radarr.configured) return null;
+    final collection = widget.media.raw['collection'] as Map?;
+    return collection?['tmdbId'] as int?;
+  }
+
+  FilmSet? get _collection => _collectionId == null
+      ? null
+      : services.collections.data
+            ?.where((s) => s.tmdbId == _collectionId)
+            .firstOrNull;
+
+  void _releases() =>
+      push(context, (_) => ReleasesScreen(media: media, services: services));
+
+  void _openImdb() =>
+      openLink(context, Uri.https('www.imdb.com', '/title/${media.imdbId}/'));
 
   void _add() => showModalBottomSheet<void>(
     context: context,
@@ -111,7 +132,9 @@ class _DetailsScreenState extends State<DetailsScreen> {
             controlAffinity: ListTileControlAffinity.leading,
             title: const Text('Also delete the files on disk'),
             subtitle: Text(
-              files ? 'This cannot be undone.' : 'The files are kept.',
+              files
+                  ? 'This cannot be undone. Import lists will not add it again.'
+                  : 'The files are kept.',
               style: const TextStyle(color: muted),
             ),
             value: files,
@@ -222,52 +245,61 @@ class _DetailsScreenState extends State<DetailsScreen> {
         : 'Not watched';
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-      padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+      padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
       decoration: BoxDecoration(
         color: surface,
-        borderRadius: BorderRadius.circular(36),
+        borderRadius: BorderRadius.circular(24),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Icon(
-            item.played ? Icons.visibility : Icons.visibility_outlined,
-            color: item.played ? accent : muted,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  state,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+          Row(
+            children: [
+              if (item.played)
+                const WatchedMark(size: 22)
+              else
+                const Icon(Icons.radio_button_unchecked, color: muted),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text.rich(
+                  TextSpan(
+                    text: state,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                    children: const [
+                      TextSpan(
+                        text: '  on Jellyfin',
+                        style: TextStyle(
+                          color: muted,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w400,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                const Text(
-                  'On Jellyfin',
-                  style: TextStyle(color: muted, fontSize: 12),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-          IconButton(
-            tooltip: item.played ? 'Mark as unwatched' : 'Mark as watched',
-            icon: Icon(item.played ? Icons.remove_done : Icons.done_all),
-            onPressed: _busy ? null : () => _mark(item, !item.played),
-          ),
-          FilledButton.tonalIcon(
-            onPressed: () => openInJellyfin(context, services, item.id),
-            icon: const Icon(Icons.play_arrow_rounded),
-            label: const Text('Play'),
+          const SizedBox(height: 4),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            children: [
+              TextButton(
+                onPressed: _busy ? null : () => _mark(item, !item.played),
+                child: Text(item.played ? 'Mark unwatched' : 'Mark watched'),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: () => openInJellyfin(context, services, item.id),
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: const Text('Play'),
+              ),
+            ],
           ),
         ],
       ),
     );
-  }
-
-  Future<void> _open(Media other) async {
-    setState(() => _opening = true);
-    await widget.onOpen(other);
-    if (mounted) setState(() => _opening = false);
   }
 
   @override
@@ -278,6 +310,8 @@ class _DetailsScreenState extends State<DetailsScreen> {
           _changes,
           _library,
           if (services.jellyfin.configured) services.watched,
+          if (_collectionId != null) services.collections,
+          services.queue,
         ]),
         builder: (context, _) => Stack(
           children: [
@@ -312,8 +346,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
                 ),
               ),
             ),
-            if (_busy || _opening)
-              const SafeArea(child: LinearProgressIndicator()),
+            if (_busy) const SafeArea(child: LinearProgressIndicator()),
           ],
         ),
       ),
@@ -356,7 +389,8 @@ class _DetailsScreenState extends State<DetailsScreen> {
                         radius: 24,
                       ),
                     ),
-                    if (media.inLibrary) const InLibraryBadge(),
+                    if (Marked.of(context).statusOf(media) case final status?)
+                      PosterStatus(status),
                   ],
                 ),
               ),
@@ -377,7 +411,13 @@ class _DetailsScreenState extends State<DetailsScreen> {
                 key: const ValueKey('downloads'),
                 media: media,
                 services: services,
-                onFinished: () => _library.load(force: true),
+                changes: _changes,
+                onFinished: () {
+                  _library.load(force: true);
+                  for (final queue in services.queues) {
+                    queue.load(force: true);
+                  }
+                },
               ),
             if (media.overview.isNotEmpty)
               Padding(
@@ -421,6 +461,10 @@ class _DetailsScreenState extends State<DetailsScreen> {
           key: const ValueKey('rest'),
           padding: EdgeInsets.only(bottom: padding.bottom + 24),
           sliver: _section([
+            if (_collection case final set?) ...[
+              SectionHeader(set.title, subtitle: 'The whole collection'),
+              PosterRail(items: set.films, onOpen: widget.onOpen),
+            ],
             if (cast.isNotEmpty) ...[
               const SectionHeader('Cast'),
               CastRail(cast),
@@ -442,7 +486,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
                 ProviderRail(extras.providers),
               if (extras.similar.isNotEmpty) ...[
                 const SectionHeader('More like this'),
-                PosterRail(items: extras.similar, onOpen: _open),
+                PosterRail(items: extras.similar, onOpen: widget.onOpen),
               ],
             ],
             if (_extrasError != null)
@@ -472,10 +516,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
   );
 
   List<Widget> _summary(Media media) {
-    final state = [
-      ?media.releaseStatus,
-      if (media.inLibrary && media.status.isNotEmpty) media.status,
-    ].join(' • ');
+    final state = media.releaseStatus ?? '';
     return [
       Text(
         media.title,
@@ -519,6 +560,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
   /// The main action plus secondary ones, in one rounded bar.
   Widget _actions(Media media) {
     final trailer = media.trailerId ?? _extras?.trailerId;
+    final waiting = media.inLibrary ? null : services.queue.of(media);
     return Container(
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
@@ -543,19 +585,34 @@ class _DetailsScreenState extends State<DetailsScreen> {
                       child: Text('Search'),
                     ),
                   )
+                : waiting != null && waiting.error == null
+                ? FilledButton.tonalIcon(
+                    onPressed: () => services.queue.remove(waiting),
+                    icon: const Icon(Icons.close),
+                    label: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('Cancel add'),
+                    ),
+                  )
                 : FilledButton.icon(
                     onPressed: _busy ? null : _add,
                     icon: const Icon(Icons.add),
                     label: const Text('Add'),
                   ),
           ),
+          if (media.inLibrary && media.isMovie)
+            LabelledAction(
+              icon: Icons.format_list_bulleted,
+              label: 'Releases',
+              tooltip: 'Choose a release',
+              onPressed: _releases,
+            ),
           if (media.inLibrary)
-            IconButton(
+            LabelledAction(
+              icon: media.monitored ? Icons.bookmark : Icons.bookmark_border,
+              label: media.monitored ? 'Monitored' : 'Monitor',
               tooltip: media.monitored ? 'Stop monitoring' : 'Monitor',
-              icon: Icon(
-                media.monitored ? Icons.bookmark : Icons.bookmark_border,
-                color: media.monitored ? accent : null,
-              ),
+              color: media.monitored ? accentText : null,
               onPressed: _busy
                   ? null
                   : () => _changes.run(
@@ -564,22 +621,19 @@ class _DetailsScreenState extends State<DetailsScreen> {
                     ),
             ),
           if (trailer != null)
-            IconButton(
-              tooltip: 'Trailer',
-              icon: const Icon(Icons.smart_display_outlined),
+            LabelledAction(
+              icon: Icons.smart_display_outlined,
+              label: 'Trailer',
               onPressed: () => openLink(
                 context,
                 Uri.https('www.youtube.com', '/watch', {'v': trailer}),
               ),
             ),
-          if (media.imdbId != null)
-            IconButton(
-              tooltip: 'Open in IMDb',
-              icon: const Icon(Icons.open_in_new),
-              onPressed: () => openLink(
-                context,
-                Uri.https('www.imdb.com', '/title/${media.imdbId}/'),
-              ),
+          if (!media.inLibrary && media.imdbId != null)
+            LabelledAction(
+              icon: Icons.open_in_new,
+              label: 'IMDb',
+              onPressed: _openImdb,
             ),
           if (media.inLibrary)
             PopupMenuButton<VoidCallback>(
@@ -588,6 +642,11 @@ class _DetailsScreenState extends State<DetailsScreen> {
               enabled: !_busy,
               onSelected: (action) => action(),
               itemBuilder: (_) => [
+                if (media.imdbId != null)
+                  PopupMenuItem(
+                    value: _openImdb,
+                    child: const Text('Open in IMDb'),
+                  ),
                 PopupMenuItem(
                   value: _quality,
                   child: const Text('Change quality'),

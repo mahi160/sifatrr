@@ -1,7 +1,16 @@
 String formatSize(int bytes) {
+  if (bytes >= 1 << 40) {
+    return '${(bytes / (1 << 40)).toStringAsFixed(1)} TB';
+  }
   if (bytes >= 1 << 30) return '${(bytes / (1 << 30)).toStringAsFixed(1)} GB';
   return '${(bytes / (1 << 20)).round()} MB';
 }
+
+/// How a title stands: it is here, on its way, wanted, or nothing to do.
+enum Tone { good, busy, wanted, quiet }
+
+/// A title's place in the library, in words.
+typedef Status = ({String label, Tone tone});
 
 /// A movie or show. [raw] is Radarr/Sonarr's own object, kept whole because
 /// adding a title means posting that same object back.
@@ -191,17 +200,29 @@ class Media {
     return (_stats?['episodeCount'] as int? ?? 0) > 0;
   }
 
-  /// Download state of a title that is already in the library. Empty when
-  /// unknown (Sonarr's calendar sends shows without counts).
-  String get status {
+  /// Where a library title stands. Null when it is not in the library.
+  Status? get state {
+    if (!inLibrary) return null;
+    const downloaded = (label: 'Downloaded', tone: Tone.good);
+    const unmonitored = (label: 'Not monitored', tone: Tone.quiet);
+    const unreleased = (label: 'Not released', tone: Tone.quiet);
+    const missing = (label: 'Missing', tone: Tone.wanted);
     if (isMovie) {
-      if (downloaded) return 'Downloaded';
-      if (!monitored) return 'Not monitored';
-      return raw['isAvailable'] == false ? 'Not released' : 'Missing';
+      if (this.downloaded) return downloaded;
+      if (!monitored) return unmonitored;
+      return raw['isAvailable'] == false ? unreleased : missing;
     }
     final stats = _stats;
-    if (stats == null) return '';
-    return '${stats['episodeFileCount'] ?? 0} of '
-        '${stats['episodeCount'] ?? 0} episodes';
+    // Sonarr's calendar sends shows without counts.
+    if (stats == null) return (label: 'In library', tone: Tone.good);
+    final total = stats['episodeCount'] as int? ?? 0;
+    final have = stats['episodeFileCount'] as int? ?? 0;
+    if (have >= total && have > 0) return downloaded;
+    if (total == 0) return monitored ? unreleased : unmonitored;
+    if (have == 0) return monitored ? missing : unmonitored;
+    return (
+      label: '$have of $total episodes',
+      tone: monitored ? Tone.wanted : Tone.quiet,
+    );
   }
 }

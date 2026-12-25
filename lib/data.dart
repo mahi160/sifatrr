@@ -7,6 +7,8 @@ import 'api.dart';
 import 'extras.dart';
 import 'jellyfin.dart';
 import 'media.dart';
+import 'models.dart';
+import 'queue.dart';
 import 'resource.dart';
 import 'settings.dart';
 import 'store.dart';
@@ -18,6 +20,33 @@ enum Kind {
 
   bool includes(Media m) => this == all || (this == movies) == m.isMovie;
 }
+
+/// [away] names the servers whose results came from TMDB instead.
+typedef SearchResult = ({
+  List<Media> items,
+  List<String> errors,
+  List<String> away,
+});
+
+/// What Radarr or Sonarr is told when adding a title.
+Map<String, Object?> addOptions({
+  required bool isMovie,
+  required int profile,
+  required String folder,
+  String monitor = 'all',
+  bool search = true,
+}) => {
+  'qualityProfileId': profile,
+  'rootFolderPath': folder,
+  'monitored': true,
+  if (isMovie) ...{
+    'minimumAvailability': 'released',
+    'addOptions': {'searchForMovie': search},
+  } else ...{
+    'seasonFolder': true,
+    'addOptions': {'monitor': monitor, 'searchForMissingEpisodes': search},
+  },
+};
 
 /// Results from several servers: one being down must not hide the others.
 typedef Batch<T> = ({List<T> items, List<String> errors});
@@ -72,9 +101,11 @@ class Services {
     Settings s,
     http.Client client, {
     required this.store,
+    required this.queue,
     this.now = DateTime.now,
     String version = '',
-  }) : jellyfin = Jellyfin(
+  }) : jellyfinUser = s['jellyfinUser'],
+       jellyfin = Jellyfin(
          urls: [s['jellyfinUrl'], s['jellyfinAltUrl']],
          token: s['jellyfinToken'],
          userId: s['jellyfinUserId'],
@@ -100,7 +131,11 @@ class Services {
   final ArrClient radarr;
   final Tmdb tmdb;
   final Jellyfin jellyfin;
+
+  /// The Jellyfin user's name, to say whose watching is meant.
+  final String jellyfinUser;
   final Store store;
+  final AddQueue queue;
   final DateTime Function() now;
 
   ArrClient arr({required bool movies}) => movies ? radarr : sonarr;
@@ -307,10 +342,59 @@ class Services {
         movies: movies,
       );
 
-  Future<Batch<Media>> search(String term) => gather([
-    if (radarr.configured) _lookup(term, movies: true),
-    if (sonarr.configured) _lookup(term, movies: false),
-  ]);
+  static bool _away(ApiException e) =>
+      e is NetworkException || e is WrongServerException;
+
+  /// TMDB's results, for adding later while a server is out of reach.
+  Future<List<Media>> _searchTmdb(String term, {required bool movies}) async {
+    final json = await decodeJson(
+      await tmdb.getBytes('search/${movies ? 'movie' : 'tv'}', {'query': term}),
+    );
+    return [
+      for (final item in json['results'] as List)
+        _fromTmdb(item as Map<String, dynamic>, movies: movies),
+    ];
+  }
+
+  static Media _fromTmdb(
+    Map<String, dynamic> item, {
+    required bool movies,
+  }) => Media(
+    {
+      'tmdbId': item['id'],
+      'title': item[movies ? 'title' : 'name'],
+      'year': int.tryParse(
+        '${item[movies ? 'release_date' : 'first_air_date']}'.split('-').first,
+      ),
+      'overview': item['overview'],
+      if (item['poster_path'] != null)
+        'remotePoster': 'https://image.tmdb.org/t/p/w342${item['poster_path']}',
+    },
+    isMovie: movies,
+    partial: true,
+  );
+
+  Future<SearchResult> search(String term) async {
+    final away = <String>[];
+    Future<List<Media>> one(bool movies) async {
+      final server = arr(movies: movies);
+      if (!(tmdb.configured && server.recentlyUnreachable)) {
+        try {
+          return await _lookup(term, movies: movies);
+        } on ApiException catch (e) {
+          if (!_away(e) || !tmdb.configured) rethrow;
+        }
+      }
+      away.add(server.name);
+      return _searchTmdb(term, movies: movies);
+    }
+
+    final found = await gather([
+      if (radarr.configured) one(true),
+      if (sonarr.configured) one(false),
+    ]);
+    return (items: found.items, errors: found.errors, away: away);
+  }
 
   /// The full object behind a title from a list, preferring the library's
   /// copy. Null when the server cannot match it.
@@ -327,13 +411,44 @@ class Services {
       if (m.isSameAs(item)) return item;
     }
     if (incomplete) return m;
-    final id = m.isMovie ? m.tmdbId : await tmdb.tvdbId(m.tmdbId);
-    if (id == null) return null;
-    final found = await _lookup(
-      '${m.isMovie ? 'tmdb' : 'tvdb'}:$id',
-      movies: m.isMovie,
-    );
-    return found.firstOrNull;
+    try {
+      if (server.recentlyUnreachable) return await _withoutServer(m);
+      final id = m.isMovie ? m.tmdbId : await tmdb.tvdbId(m.tmdbId);
+      if (id == null) return null;
+      final found = await _lookup(
+        '${m.isMovie ? 'tmdb' : 'tvdb'}:$id',
+        movies: m.isMovie,
+      );
+      return found.firstOrNull;
+    } on ApiException catch (e) {
+      if (!_away(e)) rethrow;
+      return _withoutServer(m);
+    }
+  }
+
+  /// What a page can show, and queue, while the server is out of reach.
+  Future<Media> _withoutServer(Media m) async {
+    var raw = m.raw;
+    if (tmdb.configured && m.tmdbId != 0) {
+      try {
+        // Sonarr's lists carry everything; TMDB's do not.
+        if (m.overview.isEmpty) {
+          final details = await decodeJson(
+            await tmdb.getBytes('${m.isMovie ? 'movie' : 'tv'}/${m.tmdbId}'),
+          );
+          raw = {...raw, 'overview': details['overview']};
+        }
+        // Sonarr only adds shows by TVDB id.
+        if (!m.isMovie && m.tvdbId == 0) {
+          if (await tmdb.tvdbId(m.tmdbId) case final id?) {
+            raw = {...raw, 'tvdbId': id};
+          }
+        }
+      } on ApiException {
+        // The page shows what the list had.
+      }
+    }
+    return Media(raw, isMovie: m.isMovie);
   }
 
   /// Cast, streaming services and similar titles from TMDB. Saved for a day,
@@ -374,6 +489,56 @@ class Services {
     await radarr.get('credit', {'movieId': '$movieId'}) as List,
   );
 
+  /// Folders and quality profiles to choose from. Saved, so a title can still
+  /// be queued while the server is out of reach; [away] says these are saved.
+  Future<({List profiles, List folders, bool away})> choices({
+    required bool movies,
+  }) async {
+    final server = arr(movies: movies);
+    final at = server.urls.join(',');
+    Future<({List profiles, List folders, bool away})> saved(Object e) async {
+      final saved = await queue.options(server.name);
+      if (saved == null || saved['at'] != at) throw e;
+      return (
+        profiles: saved['profiles'] as List,
+        folders: saved['folders'] as List,
+        away: true,
+      );
+    }
+
+    if (server.recentlyUnreachable) {
+      return saved(
+        NetworkException(
+          'Cannot reach ${server.name}. Connect to it once before adding '
+          'titles while away.',
+        ),
+      );
+    }
+    try {
+      final [profiles, folders] = await Future.wait([
+        server.get('qualityprofile'),
+        server.get('rootfolder'),
+      ]);
+      try {
+        await queue.saveOptions(server.name, {
+          'at': at,
+          'profiles': profiles,
+          'folders': folders,
+        });
+      } catch (_) {
+        // Only adding while away misses out.
+      }
+      return (
+        profiles: profiles as List,
+        folders: folders as List,
+        away: false,
+      );
+    } on ApiException catch (e) {
+      if (!_away(e)) rethrow;
+      return saved(e);
+    }
+  }
+
   // Actions on titles in the library.
 
   /// Fetches what a change to [m] has made out of date.
@@ -405,10 +570,13 @@ class Services {
       _edit(m, {'qualityProfileId': profile});
 
   Future<void> delete(Media m, {required bool files}) async {
-    await arr(movies: m.isMovie).delete(
-      '${m.isMovie ? 'movie' : 'series'}/${m.id}',
-      {'deleteFiles': '$files'},
-    );
+    await arr(movies: m.isMovie)
+        .delete('${m.isMovie ? 'movie' : 'series'}/${m.id}', {
+          'deleteFiles': '$files',
+          // Otherwise an import list adds it, and downloads it, again.
+          if (files)
+            m.isMovie ? 'addImportExclusion' : 'addImportListExclusion': 'true',
+        });
     await _changed(m);
   }
 
@@ -471,10 +639,13 @@ class Services {
       }) as List).cast<Map<String, dynamic>>();
 
   /// What is downloading for this title right now.
-  Future<List<Map<String, dynamic>>> queue(Media m) async =>
-      (await arr(movies: m.isMovie).get('queue/details', {
-        m.isMovie ? 'movieId' : 'seriesId': '${m.id}',
-      }) as List).cast<Map<String, dynamic>>();
+  Future<List<Download>> downloadsOf(Media m) async => Download.group(
+    await arr(movies: m.isMovie).get('queue/details', {
+      m.isMovie ? 'movieId' : 'seriesId': '${m.id}',
+      'includeEpisode': 'true',
+    }),
+    isMovie: m.isMovie,
+  );
 
   Future<List<Map<String, dynamic>>> profiles({required bool movies}) async =>
       (await arr(movies: movies).get('qualityprofile') as List)
@@ -580,4 +751,217 @@ class Services {
     await jellyfin.setPlayed(itemId, played);
     await Future.wait([for (final r in watching) r.load(force: true)]);
   }
+
+  // Downloads, warnings and disk space.
+
+  Resource<List<Download>> _queueOf(ArrClient server, {required bool movies}) =>
+      _track(
+        Resource<List<Download>>(
+          store: store,
+          name: _key(server, 'queue'),
+          maxAge: const Duration(seconds: 30),
+          fetch: () => server.getBytes('queue', {
+            'pageSize': '500',
+            if (movies) ...{
+              'includeMovie': 'true',
+              'includeUnknownMovieItems': 'true',
+            } else ...{
+              'includeSeries': 'true',
+              'includeEpisode': 'true',
+              'includeUnknownSeriesItems': 'true',
+            },
+          }),
+          parse: (json) => Download.group(json['records'], isMovie: movies),
+        ),
+      );
+
+  late final _movieQueue = _queueOf(radarr, movies: true);
+  late final _episodeQueue = _queueOf(sonarr, movies: false);
+
+  List<Resource<List<Download>>> get queues => [
+    if (sonarr.configured) _episodeQueue,
+    if (radarr.configured) _movieQueue,
+  ];
+
+  List<Download> get downloads => [for (final q in queues) ...?q.data];
+
+  Resource<List<Problem>> _healthOf(ArrClient server) => _track(
+    Resource<List<Problem>>(
+      store: store,
+      name: _key(server, 'health'),
+      fetch: () => server.getBytes('health'),
+      parse: (json) => [
+        for (final raw in json as List)
+          Problem(raw as Map<String, dynamic>, server: server.name),
+      ],
+    ),
+  );
+
+  late final _movieHealth = _healthOf(radarr);
+  late final _episodeHealth = _healthOf(sonarr);
+
+  List<Resource<List<Problem>>> get healths => [
+    if (sonarr.configured) _episodeHealth,
+    if (radarr.configured) _movieHealth,
+  ];
+
+  List<Problem> get problems => [
+    for (final h in healths)
+      for (final p in h.data ?? const <Problem>[])
+        if (p.matters) p,
+  ];
+
+  /// Disks that hold library folders. Servers sharing a disk count it once.
+  Future<List<Disk>> disks() async {
+    final disks = <(int, int), Set<String>>{};
+    for (final server in [
+      if (sonarr.configured) sonarr,
+      if (radarr.configured) radarr,
+    ]) {
+      final [folders, mounts] = await Future.wait([
+        server.get('rootfolder'),
+        server.get('diskspace'),
+      ]);
+      for (final folder in folders as List) {
+        final path = folder['path'] as String;
+        Map? best;
+        for (final mount in mounts as List) {
+          final at = mount['path'] as String;
+          if ((path == at || path.startsWith(at.endsWith('/') ? at : '$at/')) &&
+              (best == null || at.length > (best['path'] as String).length)) {
+            best = mount as Map;
+          }
+        }
+        if (best == null) continue;
+        (disks[(best['freeSpace'] as int, best['totalSpace'] as int)] ??= {})
+            .add(path);
+      }
+    }
+    return [
+      for (final MapEntry(key: (free, total), :value) in disks.entries)
+        (folders: value.toList()..sort(), free: free, total: total),
+    ];
+  }
+
+  Future<void> removeDownload(Download d, {required bool blocklist}) async {
+    await arr(movies: d.isMovie).delete(
+      'queue/bulk',
+      {'removeFromClient': 'true', 'blocklist': '$blocklist'},
+      {'ids': d.ids},
+    );
+    await (d.isMovie ? _movieQueue : _episodeQueue).load(force: true);
+  }
+
+  // Picking a release by hand.
+
+  /// Indexers are slow; the server only answers once all have.
+  static const _indexers = Duration(minutes: 2);
+
+  Future<List<Offer>> offers(Media m, {int? season, int? episode}) async {
+    final json = await arr(movies: m.isMovie).get('release', {
+      if (m.isMovie)
+        'movieId': '${m.id}'
+      else if (episode != null)
+        'episodeId': '$episode'
+      else ...{
+        'seriesId': '${m.id}',
+        'seasonNumber': '$season',
+      },
+    }, _indexers);
+    final offers = [
+      for (final raw in json as List) Offer(raw as Map<String, dynamic>),
+    ];
+    // Keeps the server's order within the two groups.
+    return [
+      ...offers.where((o) => o.rejections.isEmpty),
+      ...offers.where((o) => o.rejections.isNotEmpty),
+    ];
+  }
+
+  Future<void> grab(Offer offer, {required bool movies}) async {
+    await arr(movies: movies).change(
+      'POST',
+      'release',
+      body: {'guid': offer.raw['guid'], 'indexerId': offer.raw['indexerId']},
+      timeout: _indexers,
+    );
+    unawaited((movies ? _movieQueue : _episodeQueue).load(force: true));
+  }
+
+  // Film collections.
+
+  late final collections = _track(
+    Resource<List<FilmSet>>(
+      store: store,
+      name: _key(radarr, 'collections'),
+      maxAge: const Duration(hours: 1),
+      fetch: () => radarr.getBytes('collection'),
+      parse: (json) => [
+        for (final raw in json as List) FilmSet(raw as Map<String, dynamic>),
+      ],
+    ),
+  );
+
+  // Freeing up space.
+
+  /// Deletes the files of the episodes Jellyfin marks watched, and stops Sonarr
+  /// fetching them again. A finished show with nothing else left goes entirely.
+  Future<void> clearWatched(Media show) async {
+    final item = watchIndex.find(show);
+    if (item == null) throw ApiException('Jellyfin does not have this show.');
+    final watched = await watchedEpisodes(item.id);
+    // One file can hold two episodes; it goes only when both are watched.
+    final files = <int, List<Map<String, dynamic>>>{};
+    for (final e in await episodes(show.id)) {
+      if (e['episodeFileId'] case final int file when file > 0) {
+        (files[file] ??= []).add(e);
+      }
+    }
+    bool seen(Map<String, dynamic> e) =>
+        watched[(e['seasonNumber'], e['episodeNumber'])]?.played ?? false;
+    final done = [
+      for (final MapEntry(:key, :value) in files.entries)
+        if (value.every(seen)) key,
+    ];
+    if (done.isEmpty) {
+      throw ApiException('No downloaded episode of ${show.title} is watched.');
+    }
+    if (done.length == files.length && show.raw['status'] == 'ended') {
+      return delete(show, files: true);
+    }
+    await sonarr.put('episode/monitor', {
+      'episodeIds': [
+        for (final file in done)
+          for (final e in files[file]!) e['id'],
+      ],
+      'monitored': false,
+    });
+    await sonarr.delete('episodefile/bulk', null, {'episodeFileIds': done});
+    await _changed(show);
+  }
+
+  // Watch history, from Jellyfin.
+
+  /// Everything this user has played, latest first.
+  late final history = _track(
+    Resource<List<JellyItem>>(
+      store: store,
+      name: _key(jellyfin, 'history', jellyfin.userId),
+      maxAge: const Duration(minutes: 2),
+      fetch: () => jellyfin.getBytes('Items', {
+        ..._me,
+        'recursive': 'true',
+        'includeItemTypes': 'Movie,Episode',
+        'filters': 'IsPlayed',
+        'sortBy': 'DatePlayed',
+        'sortOrder': 'Descending',
+        'enableImages': 'false',
+        'collapseBoxSetItems': 'false',
+      }),
+      parse: (json) => [
+        for (final raw in json['Items'] as List)
+          JellyItem(raw as Map<String, dynamic>),
+      ],
+    ),
+  );
 }

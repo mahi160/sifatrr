@@ -21,6 +21,12 @@ class MainActivity : FlutterActivity() {
         networks = NetworkChanges(this)
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, "trakrr/network")
             .setStreamHandler(networks)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "trakrr/widget")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "refresh") return@setMethodCallHandler result.notImplemented()
+                UpcomingWidget.refresh(this)
+                result.success(null)
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "trakrr/update")
             .setMethodCallHandler { call, result ->
                 if (call.method != "install") return@setMethodCallHandler result.notImplemented()

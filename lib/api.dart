@@ -16,8 +16,11 @@ Future<dynamic> decodeJson(Uint8List bytes) async => bytes.length < 256 * 1024
     : Isolate.run(() => _parse(bytes));
 
 class ApiException implements Exception {
-  ApiException(this.message);
+  ApiException(this.message, {this.status});
   final String message;
+
+  /// The HTTP status, when the server answered with one.
+  final int? status;
   @override
   String toString() => message;
 }
@@ -125,6 +128,7 @@ abstract class Server {
 
   String? _base;
   String? _last;
+  DateTime? _unreachable;
   Future<String>? _probing;
 
   /// Counts [reconnect]s, to tell answers from an earlier network apart.
@@ -139,8 +143,14 @@ abstract class Server {
     _last = _base ?? _last;
     _base = null;
     _probing = null;
+    _unreachable = null;
     _network++;
   }
+
+  /// No address answered a moment ago, so searches need not wait to find out.
+  bool get recentlyUnreachable =>
+      _unreachable != null &&
+      DateTime.now().difference(_unreachable!) < const Duration(seconds: 30);
 
   /// The address that answers.
   Future<String> address() {
@@ -153,8 +163,14 @@ abstract class Server {
     final network = _network;
     try {
       final url = await _probe();
-      if (network == _network) _base = url;
+      if (network == _network) {
+        _base = url;
+        _unreachable = null;
+      }
       return url;
+    } on ApiException {
+      if (network == _network) _unreachable = DateTime.now();
+      rethrow;
     } finally {
       if (network == _network) _probing = null;
     }
@@ -177,24 +193,43 @@ abstract class Server {
   }
 
   /// The response body as sent, for saving to disk.
-  Future<Uint8List> getBytes(String path, [Map<String, String>? query]) async {
+  Future<Uint8List> getBytes(
+    String path, [
+    Map<String, String>? query,
+    Duration timeout = const Duration(seconds: 30),
+  ]) async {
     final network = _network;
     String? url;
     try {
       url = await address();
-      return await _send('GET', url, '$root$path', query: query);
+      return await _send(
+        'GET',
+        url,
+        '$root$path',
+        query: query,
+        timeout: timeout,
+      );
     } on ApiException catch (e) {
       if (e is! NetworkException && e is! WrongServerException) rethrow;
       // No address answered, and the phone is still on the same network.
       if (url == null && network == _network) rethrow;
       // Try once more, with whichever address answers now.
       if (network == _network) reconnect();
-      return _send('GET', await address(), '$root$path', query: query);
+      return _send(
+        'GET',
+        await address(),
+        '$root$path',
+        query: query,
+        timeout: timeout,
+      );
     }
   }
 
-  Future<dynamic> get(String path, [Map<String, String>? query]) async =>
-      _decode(await getBytes(path, query));
+  Future<dynamic> get(
+    String path, [
+    Map<String, String>? query,
+    Duration timeout = const Duration(seconds: 30),
+  ]) async => _decode(await getBytes(path, query, timeout));
 
   /// Changes are never retried: a repeated POST could add a title twice.
   Future<dynamic> change(
@@ -202,11 +237,19 @@ abstract class Server {
     String path, {
     Map<String, String>? query,
     Object? body,
+    Duration timeout = const Duration(seconds: 30),
   }) async {
     final url = await address();
     try {
       return await _decode(
-        await _send(method, url, '$root$path', query: query, body: body),
+        await _send(
+          method,
+          url,
+          '$root$path',
+          query: query,
+          body: body,
+          timeout: timeout,
+        ),
       );
     } on NetworkException {
       reconnect();
@@ -267,7 +310,7 @@ abstract class Server {
         {'message': final String m} => m,
         _ => 'HTTP $status',
       };
-      throw ApiException('$name: $detail');
+      throw ApiException('$name: $detail', status: status);
     }
     return bytes;
   }
@@ -320,8 +363,11 @@ class ArrClient extends Server {
   Future<dynamic> put(String path, Object body) =>
       change('PUT', path, body: body);
 
-  Future<dynamic> delete(String path, [Map<String, String>? query]) =>
-      change('DELETE', path, query: query);
+  Future<dynamic> delete(
+    String path, [
+    Map<String, String>? query,
+    Object? body,
+  ]) => change('DELETE', path, query: query, body: body);
 }
 
 class Tmdb {

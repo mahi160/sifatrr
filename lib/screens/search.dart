@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../data.dart';
 import '../media.dart';
+import '../theme.dart';
 import '../widgets.dart';
 
 /// Searches Radarr and Sonarr together as you type.
@@ -92,7 +93,7 @@ class _SearchScreenState extends State<SearchScreen> {
         Expanded(
           child: _term.length < 2
               ? const Message('Type a title to find something to add.')
-              : Loader<Batch<Media>>(
+              : Loader<SearchResult>(
                   key: ValueKey((_term, _attempt)),
                   load: () => widget.services.search(_term),
                   builder: (context, found) {
@@ -100,6 +101,19 @@ class _SearchScreenState extends State<SearchScreen> {
                     return Column(
                       children: [
                         Errors(found.errors),
+                        if (found.away.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                            child: Text(
+                              '${found.away.join(' and ')} out of reach. '
+                              'These come from TMDB; what you add waits until '
+                              'you are connected.',
+                              style: const TextStyle(
+                                color: wanted,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
                         Expanded(
                           child: items.isEmpty
                               ? ListView(
@@ -116,22 +130,7 @@ class _SearchScreenState extends State<SearchScreen> {
                                           ),
                                   ],
                                 )
-                              : ListenableBuilder(
-                                  listenable: Listenable.merge(
-                                    widget.services.libraries,
-                                  ),
-                                  builder: (context, _) {
-                                    final owned = widget.services.owned;
-                                    return PosterGrid(
-                                      items: items,
-                                      onOpen: widget.onOpen,
-                                      badge: (m) =>
-                                          m.inLibrary || owned.any(m.isSameAs)
-                                          ? 'In library'
-                                          : null,
-                                    );
-                                  },
-                                ),
+                              : PosterGrid(items: items, onOpen: widget.onOpen),
                         ),
                       ],
                     );

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
 
 import '../data.dart';
+import '../queue.dart';
 import '../settings.dart';
 import '../store.dart';
 import '../theme.dart';
@@ -17,6 +18,7 @@ class SettingsScreen extends StatefulWidget {
     required this.settings,
     required this.client,
     required this.store,
+    required this.queue,
     required this.updater,
     required this.onSaved,
   });
@@ -24,6 +26,7 @@ class SettingsScreen extends StatefulWidget {
   final Settings settings;
   final http.Client client;
   final Store store;
+  final AddQueue queue;
   final Updater updater;
 
   /// Called once [Settings] are stored; [home] leaves this tab.
@@ -67,6 +70,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _current,
     widget.client,
     store: widget.store,
+    queue: widget.queue,
     version: widget.updater.version,
   );
 

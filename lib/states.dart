@@ -77,9 +77,17 @@ class _SyncedState extends State<Synced> {
 
 /// Loading and error states around one request that is not saved.
 class Loader<T> extends StatefulWidget {
-  const Loader({super.key, required this.load, required this.builder});
+  const Loader({
+    super.key,
+    required this.load,
+    required this.builder,
+    this.waiting,
+  });
 
   final Future<T> Function() load;
+
+  /// Explains a long wait.
+  final String? waiting;
   final Widget Function(BuildContext context, T data) builder;
 
   @override
@@ -103,7 +111,10 @@ class _LoaderState<T> extends State<Loader<T>> {
       builder: (context, snapshot) {
         // A retry still carries the old error until it finishes.
         if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
+          final waiting = widget.waiting;
+          return waiting == null
+              ? const Center(child: CircularProgressIndicator())
+              : Message(waiting, action: const CircularProgressIndicator());
         }
         if (snapshot.hasError) {
           return Message(

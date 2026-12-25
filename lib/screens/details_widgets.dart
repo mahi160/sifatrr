@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:material_ui/material_ui.dart';
 
 import '../extras.dart';
+import '../media.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
@@ -46,38 +47,23 @@ class Backdrop extends StatelessWidget {
   }
 }
 
-class InLibraryBadge extends StatelessWidget {
-  const InLibraryBadge({super.key});
+/// The status, on a pill that reads over any poster.
+class PosterStatus extends StatelessWidget {
+  const PosterStatus(this.status, {super.key});
+
+  final Status status;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+      margin: const EdgeInsets.symmetric(horizontal: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: const Color(0xF2221F25),
         borderRadius: BorderRadius.circular(20),
         boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 8)],
       ),
-      child: const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.done_all, size: 16, color: accent),
-          SizedBox(width: 8),
-          Flexible(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                'IN LIBRARY',
-                style: TextStyle(
-                  color: background,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
+      child: StatusLabel(status, size: 12),
     );
   }
 }

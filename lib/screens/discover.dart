@@ -58,7 +58,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     ];
     final trending = _showLists ? s.trendingShows.data : null;
     final popular = _showLists ? s.popularShows.data : null;
-    final owned = {for (final m in s.owned) (m.isMovie, m.tmdbId)};
     final sections = [
       (
         'Trending',
@@ -108,8 +107,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             PosterRail(
               items: items.where(_kind.includes).toList(),
               onOpen: widget.onOpen,
-              badge: (m) =>
-                  owned.contains((m.isMovie, m.tmdbId)) ? 'In library' : null,
             ),
           ],
       ],

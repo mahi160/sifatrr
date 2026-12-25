@@ -129,6 +129,12 @@ class JellyItem {
     return length > 0 ? (position / length).clamp(0, 1).toDouble() : 0;
   }
 
+  DateTime? get lastPlayed =>
+      DateTime.tryParse(_user['LastPlayedDate'] as String? ?? '')?.toLocal();
+
+  Duration get runtime =>
+      Duration(microseconds: (raw['RunTimeTicks'] as int? ?? 0) ~/ 10);
+
   String? provider(String name) =>
       (raw['ProviderIds'] as Map?)?[name] as String?;
 }
