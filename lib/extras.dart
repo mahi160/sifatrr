@@ -59,7 +59,9 @@ class Extras {
           (
             name: c['name'] as String,
             role:
-                (isMovie ? c['character'] : c['roles']?[0]?['character'])
+                (isMovie
+                        ? c['character']
+                        : (c['roles'] as List?)?.firstOrNull?['character'])
                     as String?,
             photo: _tmdbImage(c['profile_path'], 'w185'),
           ),
@@ -88,12 +90,14 @@ class Extras {
     );
   }
 
+  static int _order(dynamic credit) => credit['order'] as int? ?? 1 << 20;
+
   /// Radarr's own cast list, for when there is no TMDB key.
   static List<Person> castFromRadarr(List<dynamic> credits) {
     final cast = [
       for (final c in credits)
         if (c['type'] == 'cast') c,
-    ]..sort((a, b) => (a['order'] as int).compareTo(b['order'] as int));
+    ]..sort((a, b) => _order(a).compareTo(_order(b)));
     return [
       for (final c in cast.take(20))
         (

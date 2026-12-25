@@ -1,6 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
 const accent = Color(0xFFD6248A);
+
+/// [accent] lightened, to stay readable as small text.
+const accentText = Color(0xFFEE5FAE);
 const background = Color(0xFF151518);
 const surface = Color(0xFF221F25);
 const outline = Color(0xFF3E3943);

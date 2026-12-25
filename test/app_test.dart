@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -6,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:trakrr/api.dart';
+import 'package:trakrr/images.dart';
 import 'package:trakrr/main.dart';
 import 'package:trakrr/screens/details.dart';
 import 'package:trakrr/store.dart';
@@ -41,6 +45,12 @@ class FakeServers {
   final requests = <http.Request>[];
   final down = <String>{};
   Object? addError;
+
+  /// Hosts where something else now answers, with a web page.
+  final impostors = <String>{};
+
+  /// Holds back every change until completed.
+  Completer<void>? stall;
   final movies = <Map<String, dynamic>>[
     {
       'id': 5,
@@ -61,6 +71,7 @@ class FakeServers {
   final shows = <Map<String, dynamic>>[];
   var queue = <Map<String, dynamic>>[];
   String? release;
+  int? apkSize;
   var approved = false;
   var filmPlayed = true;
 
@@ -131,6 +142,9 @@ class FakeServers {
     if (down.contains(url.host) || down.contains('${url.port}')) {
       throw http.ClientException('unreachable');
     }
+    if (impostors.contains(url.host)) {
+      return http.Response('<html>A printer</html>', 200);
+    }
     if (url.host == 'api.github.com') {
       return release == null
           ? json({'message': 'Not Found'}, 404)
@@ -139,6 +153,7 @@ class FakeServers {
               'assets': [
                 {
                   'name': 'app.apk',
+                  'size': ?apkSize,
                   'browser_download_url': 'https://github.test/app.apk',
                 },
               ],
@@ -177,6 +192,8 @@ class FakeServers {
       });
     }
     if (url.port == 8096) return _jellyfin(request);
+    if (url.path == '/ping') return json({'status': 'OK'});
+    if (request.method != 'GET' && stall != null) await stall!.future;
     final path = url.path.replaceFirst('/api/v3/', '');
     final sonarr = url.port == 8989;
     if (request.method == 'POST' && path != 'command') {
@@ -194,6 +211,7 @@ class FakeServers {
     }
     if (request.method != 'GET') return json(<String, Object>{});
     return switch (path) {
+      'system/status' => json({'appName': sonarr ? 'Sonarr' : 'Radarr'}),
       'calendar' when sonarr => json([
         {
           'seasonNumber': 2,
@@ -249,6 +267,7 @@ class FakeServers {
         {'path': '/tv/Cartoon'},
         {'path': '/tv/Web'},
       ]),
+      _ when path.startsWith('series/') => json(shows.first),
       _ => json(<Object>[]),
     };
   });
@@ -570,8 +589,16 @@ void main() {
   ) async {
     await start(tester);
     servers.down.add('home');
+    // Old enough that everything is fetched again, and fails.
+    for (final MapEntry(:key, :value) in store.files.entries.toList()) {
+      store.files[key] = (
+        bytes: value.bytes,
+        at: value.at.subtract(const Duration(days: 2)),
+      );
+    }
     await start(tester);
 
+    expect(find.textContaining('Cannot reach'), findsWidgets);
     expect(find.text('Owned Film'), findsOneWidget);
     expect(find.text('Some Show'), findsWidgets);
   });
@@ -733,5 +760,232 @@ void main() {
       servers.requests.where((r) => r.url.host == 'github.test'),
       hasLength(1),
     );
+  });
+
+  Map<String, Object> myShow() => {
+    'id': 3,
+    'tvdbId': 42,
+    'title': 'My Show',
+    'monitored': true,
+    'seasons': [
+      for (final number in [1, 2])
+        {
+          'seasonNumber': number,
+          'monitored': true,
+          'statistics': {'episodeFileCount': 0, 'episodeCount': 1},
+        },
+    ],
+    'statistics': {'episodeFileCount': 0, 'episodeCount': 2},
+  };
+
+  testWidgets('API keys go only to something that answers as the server', (
+    tester,
+  ) async {
+    configure({'sonarrAltUrl': 'tail:8989', 'radarrAltUrl': 'tail:7878'});
+    servers.impostors.add('home');
+    await start(tester);
+
+    expect(find.text('Some Show'), findsWidgets);
+    for (final request in servers.requests) {
+      if (request.url.host != 'home') continue;
+      expect(request.headers, isNot(contains('X-Api-Key')));
+    }
+  });
+
+  testWidgets('a changed server does not show the old one\'s library', (
+    tester,
+  ) async {
+    await start(tester);
+    configure({'radarrUrl': 'other:7878'});
+    servers.down.add('other');
+    await start(tester);
+
+    expect(find.text('Owned Film'), findsNothing);
+  });
+
+  testWidgets('a trending show does not hang without Sonarr', (tester) async {
+    configure({'sonarrUrl': '', 'sonarrKey': '', 'tmdbKey': 'abc'});
+    await start(tester);
+    await open(tester, 'Discover');
+
+    // Nothing to open it with, so it is not offered; films still open.
+    expect(find.text('Hot Show'), findsNothing);
+    await tapText(tester, 'Hot Film');
+    expect(find.text('Add'), findsOneWidget);
+  });
+
+  testWidgets('setup works with only a Tailscale address', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    await start(tester);
+    await tapText(tester, 'Get started');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Sonarr Tailscale address (optional)'),
+      'tail:8989',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Sonarr API key'),
+      's-key',
+    );
+    await tapText(tester, 'Connect');
+    await tapText(tester, 'Skip');
+    await tapText(tester, 'Skip');
+    await tapText(tester, 'Skip');
+
+    expect(find.text('You are set'), findsOneWidget);
+  });
+
+  testWidgets('season changes wait for each other', (tester) async {
+    servers.shows.add(myShow());
+    await start(tester);
+    await tapText(tester, 'My Show');
+    await tester.ensureVisible(find.byTooltip('Unmonitor Season 2'));
+    servers.stall = Completer<void>();
+    await tester.tap(find.byTooltip('Unmonitor Season 1'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Unmonitor Season 2'));
+    servers.stall!.complete();
+    await tester.pumpAndSettle();
+
+    // The second would have been built from the show before the first.
+    expect(servers.requests.where((r) => r.method == 'PUT'), hasLength(1));
+  });
+
+  testWidgets('a sheet closed while adding cannot add twice', (tester) async {
+    await start(tester);
+    await search(tester);
+    await tapText(tester, 'Hot Show');
+    await tapText(tester, 'Add');
+    servers.stall = Completer<void>();
+    await tester.tap(find.text('Add to Sonarr'));
+    await tester.pump();
+    await tester.tapAt(const Offset(20, 40)); // Outside the sheet.
+    await tester.pump(const Duration(seconds: 1));
+
+    final add = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Add'),
+    );
+    expect(add.onPressed, isNull);
+    servers.stall!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Added Hot Show'), findsOneWidget);
+  });
+
+  testWidgets('leaving during a delete stays on the page behind', (
+    tester,
+  ) async {
+    await start(tester);
+    await tapText(tester, 'Owned Film');
+    await tester.tap(find.byTooltip('More actions'));
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Delete');
+    servers.stall = Completer<void>();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.byType(BackButton));
+    await tester.pump(const Duration(seconds: 1));
+    servers.stall!.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('Library'), findsOneWidget);
+    expect(find.text('Removed Owned Film'), findsOneWidget);
+  });
+
+  testWidgets('a failed search can be tried again', (tester) async {
+    await start(tester);
+    servers.down.addAll(['8989', '7878']);
+    await search(tester);
+    expect(find.text('No matches.'), findsNothing);
+
+    servers.down.clear();
+    await tapText(tester, 'Try again');
+    expect(find.text('Hot Show'), findsOneWidget);
+  });
+
+  testWidgets('nothing overflows with large text', (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    configure({...signedIn, 'tmdbKey': 'abc'});
+    servers.shows.add(myShow());
+    // An overflow is thrown as a test failure.
+    await start(tester);
+    for (final tab in ['Discover', 'Library', 'Search', 'Settings', 'Home']) {
+      await open(tester, tab);
+    }
+    await open(tester, 'Library');
+    for (final title in ['Owned Film', 'My Show']) {
+      await tester.tap(find.text(title).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets('a damaged download is fetched again', (tester) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      Updater.channel,
+      (call) async => null,
+    );
+    servers
+      ..release = '1.2.0'
+      ..apkSize = 3;
+    await store.write('updates', 'trakrr-1.2.0.apk', [1]);
+    await start(tester);
+    await tester.tap(find.text('Update'));
+    for (var i = 0; i < 3; i++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+    }
+
+    expect(store.files['updates/trakrr-1.2.0.apk']!.bytes, hasLength(3));
+  });
+
+  test('a test of the wrong app says so', () async {
+    ArrClient sonarr(String address) => ArrClient(
+      name: 'Sonarr',
+      urls: [address],
+      apiKey: 'k',
+      client: servers.client,
+    );
+    await sonarr('home:8989').test();
+    await expectLater(
+      sonarr('home:7878').test(),
+      throwsA(isA<WrongServerException>()),
+    );
+  });
+
+  test('a page is not kept as a poster', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final image = CachedImage(
+      'http://img/poster.jpg',
+      store,
+      MockClient((_) async => http.Response('<html>Sign in</html>', 200)),
+    );
+    final failed = Completer<Object>();
+    image
+        .resolve(ImageConfiguration.empty)
+        .addListener(
+          ImageStreamListener((_, _) {}, onError: (e, _) => failed.complete(e)),
+        );
+    await failed.future;
+
+    expect(store.files, isEmpty);
+  });
+
+  test('files are saved whole and the oldest trimmed', () async {
+    final root = await Directory.systemTemp.createTemp('trakrr');
+    addTearDown(() => root.delete(recursive: true));
+    final files = FileStore(root);
+    await files.write('data', 'old', [1, 2, 3]);
+    await files.write('data', 'new', [4, 5, 6]);
+    await File(files.path('data', 'old')).setLastModified(DateTime(2020));
+
+    expect((await files.read('data', 'new'))!.bytes, [4, 5, 6]);
+    expect(await files.read('data', 'none'), isNull);
+    expect(files.path('updates', 'a.apk'), endsWith('.apk'));
+    await files.trim('data', 4);
+    expect(await files.read('data', 'old'), isNull);
+    expect(await files.read('data', 'new'), isNotNull);
+    await files.clear('data');
+    expect(await files.read('data', 'new'), isNull);
   });
 }

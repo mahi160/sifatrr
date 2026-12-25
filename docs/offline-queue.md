@@ -22,9 +22,10 @@ while the app is closed, with a notification.
    opens.
 3. Folder and quality lists are fetched live and not saved.
 4. The only storage is the cache folder, which Android may empty and which
-   Settings partly clears. A queue must not live there.
-5. After leaving home, the app keeps the old address and can wait 30 s on it
-   before trying the other one.
+   updates clear. A queue must not live there.
+5. The app picks an address again when it is reopened or a request fails. If
+   the network changes while it stays open, one request can still wait on the
+   old address before the other one is tried.
 
 ## Design
 

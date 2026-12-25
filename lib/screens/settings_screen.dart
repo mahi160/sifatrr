@@ -25,7 +25,9 @@ class SettingsScreen extends StatefulWidget {
   final http.Client client;
   final Store store;
   final Updater updater;
-  final ValueChanged<Settings> onSaved;
+
+  /// Called once [Settings] are stored; [home] leaves this tab.
+  final void Function(Settings settings, {bool home}) onSaved;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -36,6 +38,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     for (final key in Settings.keys)
       key: TextEditingController(text: widget.settings[key]),
   };
+
+  /// Follows changes made elsewhere, keeping what is still being typed.
+  @override
+  void didUpdateWidget(SettingsScreen old) {
+    super.didUpdateWidget(old);
+    for (final key in Settings.keys) {
+      if (widget.settings[key] != old.settings[key]) {
+        _fields[key]!.text = widget.settings[key];
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -83,7 +96,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     for (final key in ['jellyfinToken', 'jellyfinUserId', 'jellyfinUser']) {
       _fields[key]!.clear();
     }
-    await _save();
+    await _saveSignIn();
   }
 
   Future<void> _checkForUpdates() async {
@@ -91,10 +104,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) _say(result);
   }
 
-  Future<void> _save() async {
-    final settings = _current;
-    await settings.save();
-    if (mounted) widget.onSaved(settings);
+  Future<void> _save() => _store(_current);
+
+  /// Signing in or out keeps only that, not whatever else is half typed.
+  Future<void> _saveSignIn() => _store(
+    Settings({
+      ...widget.settings.values,
+      for (final key in Settings.keys)
+        if (key.startsWith('jellyfin')) key: _current[key],
+    }),
+    home: false,
+  );
+
+  Future<void> _store(Settings settings, {bool home = true}) async {
+    try {
+      await settings.save();
+    } catch (_) {
+      if (mounted) _say('Could not save the settings.');
+      return;
+    }
+    if (mounted) widget.onSaved(settings, home: home);
   }
 
   void _setUpAgain() => Navigator.push(
@@ -106,8 +135,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         version: widget.updater.version,
         onDone: (settings) async {
           Navigator.pop(route);
-          await settings.save();
-          if (mounted) widget.onSaved(settings);
+          await _store(settings);
         },
       ),
     ),
@@ -224,7 +252,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       fields: _fields,
                       client: widget.client,
                       version: widget.updater.version,
-                      onSignedIn: _save,
+                      onSignedIn: _saveSignIn,
                     ),
                   ],
           ),

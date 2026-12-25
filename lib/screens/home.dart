@@ -65,8 +65,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final services = widget.services;
     bool ofKind(JellyItem i) =>
         _kind == Kind.all || (_kind == Kind.movies) == i.isMovie;
-    final resume = [...?services.resume.data?.where(ofKind)];
-    final nextUp = [...?services.nextUp.data?.where(ofKind)];
+    final jellyfin = services.jellyfin.configured;
+    final resume = [if (jellyfin) ...?services.resume.data?.where(ofKind)];
+    final nextUp = [if (jellyfin) ...?services.nextUp.data?.where(ofKind)];
 
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
@@ -79,7 +80,7 @@ class _HomeScreenState extends State<HomeScreen> {
           margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
         ),
         Errors(errors),
-        if (services.jellyfin.configured) ...[
+        if (jellyfin) ...[
           NowPlaying(
             services: services,
             kind: _kind,
@@ -120,7 +121,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
-        if (releases.isEmpty)
+        if (releases.isEmpty && services.calendars.every((c) => c.data != null))
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: 16),
             child: Text(
@@ -128,9 +129,9 @@ class _HomeScreenState extends State<HomeScreen> {
               style: TextStyle(color: muted),
             ),
           )
-        else
+        else if (releases.isNotEmpty)
           SizedBox(
-            height: 184,
+            height: WideCard.heightFor(context),
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),

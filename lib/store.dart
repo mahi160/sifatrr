@@ -62,14 +62,18 @@ class FileStore implements Store {
   Future<void> trim(String folder, int maxBytes) async {
     final directory = Directory('${root.path}/$folder');
     if (!await directory.exists()) return;
-    final files = [
-      await for (final entry in directory.list())
-        if (entry is File) (file: entry, stat: await entry.stat()),
-    ]..sort((a, b) => b.stat.modified.compareTo(a.stat.modified));
-    var total = 0;
-    for (final (:file, :stat) in files) {
-      total += stat.size;
-      if (total > maxBytes) await file.delete();
+    try {
+      final files = [
+        await for (final entry in directory.list())
+          if (entry is File) (file: entry, stat: await entry.stat()),
+      ]..sort((a, b) => b.stat.modified.compareTo(a.stat.modified));
+      var total = 0;
+      for (final (:file, :stat) in files) {
+        total += stat.size;
+        if (total > maxBytes) await file.delete();
+      }
+    } on FileSystemException {
+      // The app is writing here meanwhile; the next start trims again.
     }
   }
 }

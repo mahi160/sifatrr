@@ -1,7 +1,4 @@
-import 'dart:ui';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../data.dart';
 import '../extras.dart';
@@ -10,6 +7,7 @@ import '../media.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'add_sheet.dart';
+import 'details_widgets.dart';
 import 'downloads.dart';
 import 'seasons.dart';
 import 'watching.dart';
@@ -36,8 +34,10 @@ class _DetailsScreenState extends State<DetailsScreen> {
   String? _extrasError;
   List<Person> _radarrCast = const [];
   bool _expanded = false;
-  bool _busy = false;
   bool _opening = false;
+  final _changes = Changes();
+
+  bool get _busy => _changes.busy;
 
   Services get services => widget.services;
   late final _library = services.library(movies: widget.media.isMovie);
@@ -47,6 +47,18 @@ class _DetailsScreenState extends State<DetailsScreen> {
       _library.data?.where(widget.media.isSameAs).firstOrNull ?? widget.media;
 
   String get _server => services.arr(movies: media.isMovie).name;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _changes.messenger = ScaffoldMessenger.of(context);
+  }
+
+  @override
+  void dispose() {
+    _changes.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -76,38 +88,14 @@ class _DetailsScreenState extends State<DetailsScreen> {
     }
   }
 
-  void _say(String text) => ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(text)));
-
-  /// Runs one change on the server and reports how it went.
-  Future<bool> _run(Future<void> Function() action, String done) async {
-    if (_busy) return false;
-    setState(() => _busy = true);
-    var ok = false;
-    try {
-      await action();
-      ok = true;
-    } catch (e) {
-      if (mounted) _say('$e');
-    }
-    if (mounted) {
-      setState(() => _busy = false);
-      if (ok) _say(done);
-    }
-    return ok;
-  }
-
-  Future<void> _add() async {
-    final added = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (_) => AddSheet(media: media, services: services),
-    );
-    if (added == true && mounted) _say('Added ${media.title}');
-  }
+  void _add() => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    builder: (_) =>
+        AddSheet(media: media, services: services, changes: _changes),
+  );
 
   Future<void> _delete() async {
     final title = media;
@@ -144,24 +132,27 @@ class _DetailsScreenState extends State<DetailsScreen> {
     );
     if (confirmed != true || !mounted) return;
     final navigator = Navigator.of(context);
-    if (await _run(
+    final route = ModalRoute.of(context)!;
+    final deleted = await _changes.run(
       () => services.delete(title, files: files),
-      'Removed ${title.title}',
-    )) {
+      done: 'Removed ${title.title}',
+    );
+    // Back may have been pressed meanwhile, or another title opened on top.
+    if (!deleted || !route.isActive) return;
+    if (route.isCurrent) {
       navigator.pop();
+    } else {
+      navigator.removeRoute(route);
     }
   }
 
   Future<void> _quality() async {
     final title = media;
-    final List<Map<String, dynamic>> profiles;
-    try {
-      profiles = await services.profiles(movies: title.isMovie);
-    } catch (e) {
-      if (mounted) _say('$e');
-      return;
-    }
-    if (!mounted) return;
+    var profiles = <Map<String, dynamic>>[];
+    final loaded = await _changes.run(
+      () async => profiles = await services.profiles(movies: title.isMovie),
+    );
+    if (!loaded || !mounted) return;
     final chosen = await showModalBottomSheet<int>(
       context: context,
       useSafeArea: true,
@@ -183,10 +174,13 @@ class _DetailsScreenState extends State<DetailsScreen> {
       ),
     );
     if (chosen == null || chosen == title.qualityProfileId || !mounted) return;
-    await _run(() => services.setProfile(title, chosen), 'Quality changed');
+    await _changes.run(
+      () => services.setProfile(title, chosen),
+      done: 'Quality changed',
+    );
   }
 
-  JellyItem? get _onJellyfin => services.watched.data?.find(media);
+  JellyItem? get _onJellyfin => services.watchIndex.find(media);
 
   Future<void> _mark(JellyItem item, bool played) async {
     // Unmarking a whole show throws away its watch history.
@@ -212,9 +206,9 @@ class _DetailsScreenState extends State<DetailsScreen> {
       );
       if (sure != true || !mounted) return;
     }
-    await _run(
+    await _changes.run(
       () => services.setPlayed(item.id, played),
-      played ? 'Marked watched' : 'Marked unwatched',
+      done: played ? 'Marked watched' : 'Marked unwatched',
     );
   }
 
@@ -261,7 +255,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
             onPressed: _busy ? null : () => _mark(item, !item.played),
           ),
           FilledButton.tonalIcon(
-            onPressed: () => openInJellyfin(services, item.id),
+            onPressed: () => openInJellyfin(context, services, item.id),
             icon: const Icon(Icons.play_arrow_rounded),
             label: const Text('Play'),
           ),
@@ -276,19 +270,18 @@ class _DetailsScreenState extends State<DetailsScreen> {
     if (mounted) setState(() => _opening = false);
   }
 
-  void _launch(Uri uri) => launchUrl(uri, mode: LaunchMode.externalApplication);
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: ListenableBuilder(
         listenable: Listenable.merge([
+          _changes,
           _library,
           if (services.jellyfin.configured) services.watched,
         ]),
         builder: (context, _) => Stack(
           children: [
-            if (media.poster != null) _Backdrop(url: media.poster!),
+            if (media.poster != null) Backdrop(url: media.poster!),
             _page(context),
             // Keeps the status bar readable over scrolled content.
             Positioned(
@@ -338,116 +331,124 @@ class _DetailsScreenState extends State<DetailsScreen> {
         ? extras.cast
         : _radarrCast;
     const side = EdgeInsets.symmetric(horizontal: 16);
-    return ListView(
+    // Not a ListView: that drops open seasons and stops watching downloads once
+    // they scroll far enough away.
+    return SingleChildScrollView(
       padding: EdgeInsets.only(
         top: MediaQuery.paddingOf(context).top + 16,
         bottom: MediaQuery.paddingOf(context).bottom + 24,
       ),
-      children: [
-        Center(
-          child: SizedBox(
-            width: posterWidth,
-            height: posterWidth * 1.5 + 14,
-            child: Stack(
-              alignment: Alignment.bottomCenter,
-              children: [
-                Positioned.fill(
-                  bottom: 14,
-                  child: Artwork(
-                    url: media.poster,
-                    title: media.title,
-                    width: posterWidth,
-                    size: 'w780',
-                    radius: 24,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Center(
+            child: SizedBox(
+              width: posterWidth,
+              height: posterWidth * 1.5 + 14,
+              child: Stack(
+                alignment: Alignment.bottomCenter,
+                children: [
+                  Positioned.fill(
+                    bottom: 14,
+                    child: Artwork(
+                      url: media.poster,
+                      title: media.title,
+                      width: posterWidth,
+                      size: 'w780',
+                      radius: 24,
+                    ),
                   ),
-                ),
-                if (media.inLibrary) const _InLibrary(),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 14),
-        Padding(
-          padding: side,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: _summary(media),
-          ),
-        ),
-        const SizedBox(height: 18),
-        Padding(padding: side, child: _actions(media)),
-        if (_onJellyfin case final item?) _jellyfin(item),
-        if (media.inLibrary)
-          Downloads(
-            media: media,
-            services: services,
-            onFinished: () => _library.load(force: true),
-          ),
-        if (media.overview.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
-            child: InkWell(
-              onTap: () => setState(() => _expanded = !_expanded),
-              child: Text(
-                media.overview,
-                maxLines: _expanded ? null : 4,
-                overflow: _expanded ? null : TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Color(0xFFCFCBD3),
-                  fontSize: 14,
-                  height: 1.45,
-                ),
+                  if (media.inLibrary) const InLibraryBadge(),
+                ],
               ),
             ),
           ),
-        if (media.fileFacts.isNotEmpty) ...[
-          const SectionHeader('File'),
+          const SizedBox(height: 14),
           Padding(
             padding: side,
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [for (final fact in media.fileFacts) _Tag(fact)],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: _summary(media),
             ),
           ),
-        ],
-        if (!media.isMovie && media.inLibrary)
-          Seasons(
-            media: media,
-            services: services,
-            jellyfinId: _onJellyfin?.id,
-          ),
-        if (cast.isNotEmpty) ...[const SectionHeader('Cast'), _CastRail(cast)],
-        if (extras != null) ...[
-          SectionHeader(
-            'Where to watch',
-            subtitle: 'In ${extras.region}, from JustWatch',
-          ),
-          if (extras.providers.isEmpty)
-            const Padding(
-              padding: side,
-              child: Text(
-                'No streaming listings.',
-                style: TextStyle(color: muted),
+          const SizedBox(height: 18),
+          Padding(padding: side, child: _actions(media)),
+          if (_onJellyfin case final item?) _jellyfin(item),
+          if (media.inLibrary)
+            Downloads(
+              key: const ValueKey('downloads'),
+              media: media,
+              services: services,
+              onFinished: () => _library.load(force: true),
+            ),
+          if (media.overview.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+              child: InkWell(
+                onTap: () => setState(() => _expanded = !_expanded),
+                child: Text(
+                  media.overview,
+                  maxLines: _expanded ? null : 4,
+                  overflow: _expanded ? null : TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFFCFCBD3),
+                    fontSize: 14,
+                    height: 1.45,
+                  ),
+                ),
               ),
-            )
-          else
-            _ProviderRail(extras.providers),
-          if (extras.similar.isNotEmpty) ...[
-            const SectionHeader('More like this'),
-            PosterRail(items: extras.similar, onOpen: _open),
+            ),
+          if (media.fileFacts.isNotEmpty) ...[
+            const SectionHeader('File'),
+            Padding(
+              padding: side,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [for (final fact in media.fileFacts) FactTag(fact)],
+              ),
+            ),
+          ],
+          if (!media.isMovie && media.inLibrary)
+            Seasons(
+              key: const ValueKey('seasons'),
+              media: media,
+              services: services,
+              changes: _changes,
+              jellyfin: _onJellyfin,
+            ),
+          if (cast.isNotEmpty) ...[const SectionHeader('Cast'), CastRail(cast)],
+          if (extras != null) ...[
+            SectionHeader(
+              'Where to watch',
+              subtitle: 'In ${extras.region}, from JustWatch',
+            ),
+            if (extras.providers.isEmpty)
+              const Padding(
+                padding: side,
+                child: Text(
+                  'No streaming listings.',
+                  style: TextStyle(color: muted),
+                ),
+              )
+            else
+              ProviderRail(extras.providers),
+            if (extras.similar.isNotEmpty) ...[
+              const SectionHeader('More like this'),
+              PosterRail(items: extras.similar, onOpen: _open),
+            ],
+          ],
+          if (_extrasError != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+              child: Text(_extrasError!, style: const TextStyle(color: muted)),
+            ),
+          if (media.about.isNotEmpty) ...[
+            const SectionHeader('About'),
+            Padding(padding: side, child: AboutTable(media.about)),
           ],
         ],
-        if (_extrasError != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-            child: Text(_extrasError!, style: const TextStyle(color: muted)),
-          ),
-        if (media.about.isNotEmpty) ...[
-          const SectionHeader('About'),
-          Padding(padding: side, child: _About(media.about)),
-        ],
-      ],
+      ),
     );
   }
 
@@ -480,7 +481,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
           state.toUpperCase(),
           textAlign: TextAlign.center,
           style: const TextStyle(
-            color: accent,
+            color: accentText,
             fontSize: 12,
             fontWeight: FontWeight.w700,
           ),
@@ -491,7 +492,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
         alignment: WrapAlignment.center,
         spacing: 16,
         runSpacing: 8,
-        children: [for (final r in media.ratings) _Rating(r)],
+        children: [for (final r in media.ratings) RatingBadge(r)],
       ),
     ];
   }
@@ -512,15 +513,19 @@ class _DetailsScreenState extends State<DetailsScreen> {
                 ? FilledButton.icon(
                     onPressed: _busy
                         ? null
-                        : () => _run(
+                        : () => _changes.run(
                             () => services.searchReleases(media),
-                            '$_server is searching',
+                            done: '$_server is searching',
                           ),
                     icon: const Icon(Icons.search),
-                    label: const Text('Search'),
+                    // Shrinks rather than wraps when the icons take the room.
+                    label: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('Search'),
+                    ),
                   )
                 : FilledButton.icon(
-                    onPressed: _add,
+                    onPressed: _busy ? null : _add,
                     icon: const Icon(Icons.add),
                     label: const Text('Add'),
                   ),
@@ -534,16 +539,17 @@ class _DetailsScreenState extends State<DetailsScreen> {
               ),
               onPressed: _busy
                   ? null
-                  : () => _run(
+                  : () => _changes.run(
                       () => services.setMonitored(media, !media.monitored),
-                      media.monitored ? 'Not monitored' : 'Monitored',
+                      done: media.monitored ? 'Not monitored' : 'Monitored',
                     ),
             ),
           if (trailer != null)
             IconButton(
               tooltip: 'Trailer',
               icon: const Icon(Icons.smart_display_outlined),
-              onPressed: () => _launch(
+              onPressed: () => openLink(
+                context,
                 Uri.https('www.youtube.com', '/watch', {'v': trailer}),
               ),
             ),
@@ -551,13 +557,16 @@ class _DetailsScreenState extends State<DetailsScreen> {
             IconButton(
               tooltip: 'Open in IMDb',
               icon: const Icon(Icons.open_in_new),
-              onPressed: () =>
-                  _launch(Uri.https('www.imdb.com', '/title/${media.imdbId}/')),
+              onPressed: () => openLink(
+                context,
+                Uri.https('www.imdb.com', '/title/${media.imdbId}/'),
+              ),
             ),
           if (media.inLibrary)
             PopupMenuButton<VoidCallback>(
               tooltip: 'More actions',
               color: surface,
+              enabled: !_busy,
               onSelected: (action) => action(),
               itemBuilder: (_) => [
                 PopupMenuItem(
@@ -565,9 +574,9 @@ class _DetailsScreenState extends State<DetailsScreen> {
                   child: const Text('Change quality'),
                 ),
                 PopupMenuItem(
-                  value: () => _run(
+                  value: () => _changes.run(
                     () => services.rescan(media),
-                    '$_server is rescanning',
+                    done: '$_server is rescanning',
                   ),
                   child: const Text('Refresh and scan'),
                 ),
@@ -576,267 +585,6 @@ class _DetailsScreenState extends State<DetailsScreen> {
             ),
         ],
       ),
-    );
-  }
-}
-
-/// The poster, blurred and faded into the page.
-class _Backdrop extends StatelessWidget {
-  const _Backdrop({required this.url});
-
-  final String url;
-
-  @override
-  Widget build(BuildContext context) {
-    // Its own layer, so scrolling does not blur it again.
-    return RepaintBoundary(
-      child: SizedBox(
-        height: 440,
-        width: double.infinity,
-        child: ExcludeSemantics(
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              ClipRect(
-                child: ImageFiltered(
-                  imageFilter: ImageFilter.blur(sigmaX: 40, sigmaY: 40),
-                  child: Artwork(url: url, title: '', width: 60, radius: 0),
-                ),
-              ),
-              const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Color(0x66151518), background],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _InLibrary extends StatelessWidget {
-  const _InLibrary();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 8)],
-      ),
-      child: const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.done_all, size: 16, color: accent),
-          SizedBox(width: 8),
-          Text(
-            'IN LIBRARY',
-            style: TextStyle(
-              color: background,
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _Rating extends StatelessWidget {
-  const _Rating(this.rating);
-
-  final ({String source, String value}) rating;
-
-  @override
-  Widget build(BuildContext context) {
-    final (color, ink) = switch (rating.source) {
-      'IMDb' => (const Color(0xFFF5C518), Colors.black),
-      'TMDB' => (const Color(0xFF01B4E4), Colors.black),
-      'Rotten' => (const Color(0xFFFA320A), Colors.white),
-      _ => (accent, Colors.white),
-    };
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-          decoration: BoxDecoration(
-            color: color,
-            borderRadius: BorderRadius.circular(4),
-          ),
-          child: Text(
-            rating.source,
-            style: TextStyle(
-              color: ink,
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
-        const SizedBox(width: 6),
-        Text(rating.value, style: const TextStyle(fontWeight: FontWeight.w700)),
-      ],
-    );
-  }
-}
-
-class _Tag extends StatelessWidget {
-  const _Tag(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: BoxDecoration(
-        color: surface,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Text(text, style: const TextStyle(fontSize: 12)),
-    );
-  }
-}
-
-class _CastRail extends StatelessWidget {
-  const _CastRail(this.cast);
-
-  final List<Person> cast;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 132,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        itemCount: cast.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 10),
-        itemBuilder: (context, i) {
-          final person = cast[i];
-          return SizedBox(
-            width: 82,
-            child: Column(
-              children: [
-                SizedBox(
-                  width: 74,
-                  height: 74,
-                  child: Artwork(
-                    url: person.photo,
-                    title: person.name.substring(0, 1),
-                    width: 74,
-                    size: 'w185',
-                    radius: 37,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  person.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                if (person.role != null)
-                  Text(
-                    person.role!,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11, color: muted),
-                  ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _ProviderRail extends StatelessWidget {
-  const _ProviderRail(this.providers);
-
-  final List<Provider> providers;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 92,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        itemCount: providers.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 10),
-        itemBuilder: (context, i) {
-          final provider = providers[i];
-          return SizedBox(
-            width: 72,
-            child: Column(
-              children: [
-                SizedBox(
-                  width: 52,
-                  height: 52,
-                  child: Artwork(
-                    url: provider.logo,
-                    title: provider.name,
-                    width: 52,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  provider.how,
-                  maxLines: 1,
-                  style: const TextStyle(fontSize: 11, color: muted),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _About extends StatelessWidget {
-  const _About(this.rows);
-
-  final List<(String, String)> rows;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        for (final (label, value) in rows)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SizedBox(
-                  width: 110,
-                  child: Text(
-                    label,
-                    style: const TextStyle(color: muted, fontSize: 13),
-                  ),
-                ),
-                Expanded(
-                  child: Text(value, style: const TextStyle(fontSize: 13)),
-                ),
-              ],
-            ),
-          ),
-      ],
     );
   }
 }

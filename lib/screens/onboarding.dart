@@ -28,7 +28,7 @@ class OnboardingScreen extends StatefulWidget {
   final Settings settings;
   final http.Client client;
   final String version;
-  final ValueChanged<Settings> onDone;
+  final Future<void> Function(Settings) onDone;
 
   @override
   State<OnboardingScreen> createState() => _OnboardingScreenState();
@@ -56,11 +56,15 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   /// The keyboard leaves little room, so extras step aside.
   bool get _typing => MediaQuery.viewInsetsOf(context).bottom > 0;
 
+  /// A key and at least one address.
+  bool _hasServer(String prefix) =>
+      _value('${prefix}Key').isNotEmpty &&
+      (_value('${prefix}Url').isNotEmpty ||
+          _value('${prefix}AltUrl').isNotEmpty);
+
   bool _connected(_Step step) => switch (step) {
-    _Step.sonarr =>
-      _value('sonarrKey').isNotEmpty && _value('sonarrUrl').isNotEmpty,
-    _Step.radarr =>
-      _value('radarrKey').isNotEmpty && _value('radarrUrl').isNotEmpty,
+    _Step.sonarr => _hasServer('sonarr'),
+    _Step.radarr => _hasServer('radarr'),
     _Step.jellyfin => _value('jellyfinToken').isNotEmpty,
     _Step.tmdb => _value('tmdbKey').isNotEmpty,
     _ => false,
@@ -119,16 +123,28 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     ).test(),
   );
 
-  Future<void> _testTmdb() => _check(
-    () => Tmdb(
-      key: _value('tmdbKey'),
-      client: widget.client,
-    ).getText('configuration'),
-  );
+  Future<void> _testTmdb() async {
+    if (_value('tmdbKey').isEmpty) return _next();
+    await _check(
+      () => Tmdb(
+        key: _value('tmdbKey'),
+        client: widget.client,
+      ).getBytes('configuration'),
+    );
+  }
 
-  void _finish() => widget.onDone(
-    Settings({for (final key in Settings.keys) key: _value(key)}),
-  );
+  Future<void> _finish() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await widget.onDone(
+        Settings({for (final key in Settings.keys) key: _value(key)}),
+      );
+    } catch (_) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Could not save the settings.')),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -196,6 +212,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   children: [
                     Icon(
                       service.icon,
+                      semanticLabel: service.step == _step
+                          ? 'Step ${_step.index} of ${_services.length}, '
+                                '${service.name}'
+                          : null,
                       size: 18,
                       color: service.step == _step
                           ? accent
@@ -243,7 +263,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   Widget? get _errorText => _error == null
       ? null
-      : Text(_error!, style: TextStyle(color: Colors.red.shade200));
+      : Text(
+          _error!,
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        );
 
   List<Widget> _page() => switch (_step) {
     _Step.welcome => [

@@ -13,12 +13,20 @@ typedef _Options = ({
   String? folder,
 });
 
-/// Where and how to add a title. Pops `true` once the server accepted it.
+/// Where and how to add a title. Closes once the server has accepted it.
 class AddSheet extends StatefulWidget {
-  const AddSheet({super.key, required this.media, required this.services});
+  const AddSheet({
+    super.key,
+    required this.media,
+    required this.services,
+    required this.changes,
+  });
 
   final Media media;
   final Services services;
+
+  /// The page's, so closing and reopening the sheet cannot add twice.
+  final Changes changes;
 
   @override
   State<AddSheet> createState() => _AddSheetState();
@@ -29,7 +37,6 @@ class _AddSheetState extends State<AddSheet> {
   String? _folder;
   String _monitor = 'all';
   bool _search = true;
-  bool _adding = false;
   String? _error;
 
   Media get media => widget.media;
@@ -57,37 +64,41 @@ class _AddSheetState extends State<AddSheet> {
   }
 
   Future<void> _add(int profile, String folder) async {
-    setState(() {
-      _adding = true;
-      _error = null;
-    });
-    try {
-      await widget.services.add(media, {
-        'qualityProfileId': profile,
-        'rootFolderPath': folder,
-        'monitored': true,
-        if (media.isMovie) ...{
-          'minimumAvailability': 'released',
-          'addOptions': {'searchForMovie': _search},
-        } else ...{
-          'seasonFolder': true,
-          'addOptions': {
-            'monitor': _monitor,
-            'searchForMissingEpisodes': _search,
+    setState(() => _error = null);
+    final route = ModalRoute.of(context);
+    final navigator = Navigator.of(context);
+    final added = await widget.changes.run(
+      () async {
+        await widget.services.add(media, {
+          'qualityProfileId': profile,
+          'rootFolderPath': folder,
+          'monitored': true,
+          if (media.isMovie) ...{
+            'minimumAvailability': 'released',
+            'addOptions': {'searchForMovie': _search},
+          } else ...{
+            'seasonFolder': true,
+            'addOptions': {
+              'monitor': _monitor,
+              'searchForMissingEpisodes': _search,
+            },
           },
-        },
-      });
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _adding = false;
-          _error = '$e';
         });
-      }
-      return;
-    }
-    await saveChoice(_server, profile, folder);
-    if (mounted) Navigator.pop(context, true);
+        try {
+          await saveChoice(_server, profile, folder);
+        } catch (_) {
+          // Only the next add's defaults.
+        }
+      },
+      done: 'Added ${media.title}',
+      showError: (error) {
+        if (!mounted) return false;
+        setState(() => _error = error);
+        return true;
+      },
+    );
+    // Not when the sheet was dismissed meanwhile: that would close the page.
+    if (added && (route?.isCurrent ?? false)) navigator.pop();
   }
 
   @override
@@ -157,9 +168,12 @@ class _AddSheetState extends State<AddSheet> {
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
           ),
-        FilledButton(
-          onPressed: _adding ? null : () => _add(profile, folder),
-          child: Text(_adding ? 'Adding…' : 'Add to $_server'),
+        ListenableBuilder(
+          listenable: widget.changes,
+          builder: (context, _) => FilledButton(
+            onPressed: widget.changes.busy ? null : () => _add(profile, folder),
+            child: Text(widget.changes.busy ? 'Adding…' : 'Add to $_server'),
+          ),
         ),
       ],
     );

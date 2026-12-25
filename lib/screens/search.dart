@@ -29,6 +29,7 @@ class _SearchScreenState extends State<SearchScreen> {
   Kind _kind = Kind.all;
   late String _term = widget.query.text.trim();
   Timer? _pause;
+  int _attempt = 0;
 
   @override
   void initState() {
@@ -92,7 +93,7 @@ class _SearchScreenState extends State<SearchScreen> {
           child: _term.length < 2
               ? const Message('Type a title to find something to add.')
               : Loader<Batch<Media>>(
-                  key: ValueKey(_term),
+                  key: ValueKey((_term, _attempt)),
                   load: () => widget.services.search(_term),
                   builder: (context, found) {
                     final items = found.items.where(_kind.includes).toList();
@@ -102,7 +103,18 @@ class _SearchScreenState extends State<SearchScreen> {
                         Expanded(
                           child: items.isEmpty
                               ? ListView(
-                                  children: const [Message('No matches.')],
+                                  children: [
+                                    // A server that failed may have had it.
+                                    found.errors.isEmpty
+                                        ? const Message('No matches.')
+                                        : Center(
+                                            child: TextButton(
+                                              onPressed: () =>
+                                                  setState(() => _attempt++),
+                                              child: const Text('Try again'),
+                                            ),
+                                          ),
+                                  ],
                                 )
                               : ListenableBuilder(
                                   listenable: Listenable.merge(

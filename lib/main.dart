@@ -127,7 +127,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   final _visited = {0};
   // Bumping this rebuilds the tabs around new settings.
   int _version = 0;
-  bool _opening = false;
+  final _opening = ValueNotifier(false);
   final _query = TextEditingController();
   final _searchFocus = FocusNode();
 
@@ -146,6 +146,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _opening.dispose();
     _query.dispose();
     _searchFocus.dispose();
     if (_services?.jellyfin.configured ?? false) {
@@ -164,6 +165,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
+    // The phone may have left home, or come back.
+    _services?.reconnect();
     _services?.refreshStale();
     _updater.check();
   }
@@ -190,11 +193,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _saved(Settings settings) async {
-    // Saved lists may belong to the previous server.
-    await widget.store.clear('data');
+  void _saved(Settings settings, {bool home = true}) {
     _apply(settings);
-    _select(0);
+    if (home) _select(0);
   }
 
   void _select(int tab) {
@@ -208,11 +209,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   Future<void> _open(Media tapped) async {
-    if (_opening) return;
+    if (_opening.value) return;
+    // Otherwise the keyboard returns when the title page closes.
+    FocusManager.instance.primaryFocus?.unfocus();
     final services = _services!;
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context);
-    setState(() => _opening = true);
+    _opening.value = true;
     final Media? media;
     try {
       media = await services.resolve(tapped);
@@ -220,7 +223,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       messenger.showSnackBar(SnackBar(content: Text('$e')));
       return;
     } finally {
-      if (mounted) setState(() => _opening = false);
+      if (mounted) _opening.value = false;
     }
     if (media == null) {
       // No id match: let the user choose from a title search.
@@ -243,7 +246,6 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     final key = ValueKey(_version);
     if (tab == _settingsTab) {
       return SettingsScreen(
-        key: key,
         settings: _settings!,
         client: widget.client,
         store: widget.store,
@@ -290,7 +292,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         version: widget.version,
         onDone: (settings) async {
           await settings.save();
-          await _saved(settings);
+          _saved(settings);
         },
       );
     }
@@ -314,7 +316,12 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                         : const SizedBox.shrink(),
                 ],
               ),
-              if (_opening) const LinearProgressIndicator(),
+              ValueListenableBuilder(
+                valueListenable: _opening,
+                builder: (context, opening, _) => opening
+                    ? const LinearProgressIndicator()
+                    : const SizedBox.shrink(),
+              ),
             ],
           ),
         ),

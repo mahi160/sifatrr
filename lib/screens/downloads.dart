@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../data.dart';
@@ -26,35 +24,14 @@ class Downloads extends StatefulWidget {
   State<Downloads> createState() => _DownloadsState();
 }
 
-class _DownloadsState extends State<Downloads> {
-  static const every = Duration(seconds: 5);
-
+class _DownloadsState extends State<Downloads> with Polling {
   List<Map<String, dynamic>> _items = const [];
-  Timer? _timer;
-  bool _loading = false;
 
   @override
-  void initState() {
-    super.initState();
-    _load();
-    _timer = Timer.periodic(every, (_) {
-      final state = WidgetsBinding.instance.lifecycleState;
-      final visible =
-          (state == null || state == AppLifecycleState.resumed) &&
-          (ModalRoute.of(context)?.isCurrent ?? true);
-      if (visible) _load();
-    });
-  }
+  Duration get every => const Duration(seconds: 5);
 
   @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _load() async {
-    if (_loading) return;
-    _loading = true;
+  Future<void> poll() async {
     try {
       // A season pack is listed once per episode.
       final unique = <Object?, Map<String, dynamic>>{
@@ -69,8 +46,6 @@ class _DownloadsState extends State<Downloads> {
       if (finished) widget.onFinished();
     } catch (_) {
       // Server errors already show where the library loads.
-    } finally {
-      _loading = false;
     }
   }
 

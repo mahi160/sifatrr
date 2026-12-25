@@ -183,7 +183,7 @@ class _JellyfinSignInState extends State<JellyfinSignIn> {
     });
     var checking = false;
     _poll?.cancel();
-    _poll = Timer.periodic(_every, (_) async {
+    _poll = Timer.periodic(_every, (poll) async {
       if (checking) return;
       checking = true;
       await _try(() async {
@@ -193,9 +193,10 @@ class _JellyfinSignInState extends State<JellyfinSignIn> {
         } on NetworkException {
           return; // Likely while the user is over in Jellyfin; ask again.
         }
-        if (approved) {
+        // Cancel may have been tapped while the server was answering.
+        if (approved && poll.isActive) {
           final session = await server.finishQuickConnect(request.secret);
-          if (mounted) _done(session);
+          if (mounted && poll.isActive) _done(session);
         }
       });
       checking = false;

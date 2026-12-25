@@ -1,13 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+dynamic _parse(Uint8List bytes) =>
+    const Utf8Decoder(allowMalformed: true)
+        .fuse(const JsonDecoder())
+        .convert(bytes);
+
 /// Large bodies are decoded off the UI thread.
-Future<dynamic> decodeJson(String body) async => body.length < 256 * 1024
-    ? jsonDecode(body)
-    : Isolate.run(() => jsonDecode(body));
+Future<dynamic> decodeJson(Uint8List bytes) async => bytes.length < 256 * 1024
+    ? _parse(bytes)
+    : Isolate.run(() => _parse(bytes));
 
 class ApiException implements Exception {
   ApiException(this.message);
@@ -20,17 +26,24 @@ class NetworkException extends ApiException {
   NetworkException(super.message);
 }
 
+/// Something answered, but not the server that was expected.
+class WrongServerException extends ApiException {
+  WrongServerException(String name)
+    : super(
+        'That address did not answer like $name. Check the port and URL base.',
+      );
+}
+
 String normalizeUrl(String input) {
   var url = input.trim().replaceAll(RegExp(r'/+$'), '');
   if (url.isNotEmpty && !url.contains('://')) url = 'http://$url';
   return url;
 }
 
-/// Asks every address at once and keeps the first that answers, so the same
-/// settings work at home and away.
-Future<String> firstAnswering(
+/// Asks every address at once and keeps the first that answers.
+Future<String> _firstAnswering(
   List<String> urls,
-  Future<Object?> Function(String url) check,
+  Future<void> Function(String url) check,
 ) {
   final found = Completer<String>();
   Object? firstError;
@@ -51,133 +64,210 @@ Future<String> firstAnswering(
   return found.future;
 }
 
-/// Client for the v3 API shared by Sonarr and Radarr.
-class ArrClient {
-  ArrClient({
-    required this.name,
-    required List<String> urls,
-    required this.apiKey,
-    required this.client,
-  }) : urls = urls.map(normalizeUrl).where((u) => u.isNotEmpty).toList();
+/// A server with more than one address, so the same settings work at home and
+/// away.
+abstract class Server {
+  Server({required this.name, required List<String> urls, required this.client})
+    : urls = urls.map(normalizeUrl).where((u) => u.isNotEmpty).toList();
 
   final String name;
   final List<String> urls;
-  final String apiKey;
   final http.Client client;
+
+  /// Sent with every request except the one that looks for the server.
+  Map<String, String> get credentials;
+
+  /// What comes before every API path.
+  String get root => '';
+
+  /// A path that answers without credentials, so they are only ever sent to
+  /// something that looks like the right server.
+  String get probePath;
+  bool isProbeAnswer(Object? json);
+
+  String get rejected;
+
   String? _base;
+  String? _last;
+  Future<String>? _probing;
 
-  bool get configured => urls.isNotEmpty && apiKey.isNotEmpty;
+  /// The address in use, or the best guess while none has answered.
+  String get base => _base ?? _last ?? urls.first;
 
-  Future<String> _probe() => firstAnswering(
-    urls,
-    (url) => _send(
-      'GET',
-      url,
-      'system/status',
-      timeout: const Duration(seconds: 6),
-    ).then(_decode),
-  );
-
-  Future<void> test() async {
-    if (!configured) throw ApiException('Enter an address and API key.');
-    _base = await _probe();
+  /// Picks an address again before the next request, because the phone may have
+  /// changed networks.
+  void reconnect() {
+    _last = _base ?? _last;
+    _base = null;
   }
 
-  ApiException get _wrongServer => ApiException(
-    'That address did not answer like $name. Check the port and URL base.',
-  );
+  /// The address that answers.
+  Future<String> address() {
+    final known = _base;
+    if (known != null) return Future.value(known);
+    return _probing ??= _probe()
+        .then((url) => _base = url)
+        .whenComplete(() => _probing = null);
+  }
 
-  Future<dynamic> _decode(String body) async {
-    if (body.isEmpty) return null;
+  Future<String> _probe() async {
+    if (urls.isEmpty) throw ApiException('Set up $name in Settings first.');
+    return _firstAnswering(urls, (url) async {
+      final answer = await _decode(
+        await _send(
+          'GET',
+          url,
+          probePath,
+          signed: false,
+          timeout: const Duration(seconds: 6),
+        ),
+      );
+      if (!isProbeAnswer(answer)) throw WrongServerException(name);
+    });
+  }
+
+  /// The response body as sent, for saving to disk.
+  Future<Uint8List> getBytes(String path, [Map<String, String>? query]) async {
+    final url = await address();
     try {
-      return await decodeJson(body);
-    } on FormatException {
-      throw _wrongServer;
+      return await _send('GET', url, '$root$path', query: query);
+    } on ApiException catch (e) {
+      if (e is! NetworkException && e is! WrongServerException) rethrow;
+      // Try once more, with whichever address answers now.
+      reconnect();
+      return _send('GET', await address(), '$root$path', query: query);
     }
   }
 
   Future<dynamic> get(String path, [Map<String, String>? query]) async =>
-      _decode(await getText(path, query));
+      _decode(await getBytes(path, query));
 
-  /// The response body as sent, for saving to disk.
-  Future<String> getText(String path, [Map<String, String>? query]) async {
-    final base = _base ??= await _probe();
-    try {
-      return await _send('GET', base, path, query: query);
-    } on NetworkException {
-      // The phone may have changed networks: pick an address again, once.
-      final next = _base = await _probe();
-      return _send('GET', next, path, query: query);
-    }
-  }
-
-  // Changes are never retried: a repeated POST could add a title twice.
-  Future<dynamic> post(String path, Object body) => _change('POST', path, body);
-
-  Future<dynamic> put(String path, Object body) => _change('PUT', path, body);
-
-  Future<dynamic> delete(String path, [Map<String, String>? query]) =>
-      _change('DELETE', path, null, query);
-
-  Future<dynamic> _change(
+  /// Changes are never retried: a repeated POST could add a title twice.
+  Future<dynamic> change(
     String method,
-    String path,
-    Object? body, [
-    Map<String, String>? query,
-  ]) async {
-    final base = _base ??= await _probe();
-    return _decode(await _send(method, base, path, body: body, query: query));
-  }
-
-  Future<String> _send(
-    String method,
-    String base,
     String path, {
     Map<String, String>? query,
     Object? body,
+  }) async {
+    final url = await address();
+    try {
+      return await _decode(
+        await _send(method, url, '$root$path', query: query, body: body),
+      );
+    } on NetworkException {
+      reconnect();
+      rethrow;
+    }
+  }
+
+  Future<dynamic> _decode(Uint8List bytes) async {
+    if (bytes.isEmpty) return null;
+    try {
+      return await decodeJson(bytes);
+    } on FormatException {
+      throw WrongServerException(name);
+    }
+  }
+
+  Future<Uint8List> _send(
+    String method,
+    String url,
+    String path, {
+    Map<String, String>? query,
+    Object? body,
+    bool signed = true,
     Duration timeout = const Duration(seconds: 30),
   }) async {
-    final http.Response res;
+    final int status;
+    final Uint8List bytes;
     try {
-      final request = http.Request(
-        method,
-        Uri.parse('$base/api/v3/$path').replace(queryParameters: query),
-      )..headers['X-Api-Key'] = apiKey;
+      final request =
+          http.Request(
+              method,
+              Uri.parse('$url/$path').replace(queryParameters: query),
+            )
+            // A redirect would carry the API key to wherever it points.
+            ..followRedirects = false;
+      if (signed) request.headers.addAll(credentials);
       if (body != null) {
         request.headers['Content-Type'] = 'application/json';
         request.body = jsonEncode(body);
       }
-      res = await client
-          .send(request)
-          .then(http.Response.fromStream)
-          .timeout(timeout);
+      final response = await client.send(request).timeout(timeout);
+      status = response.statusCode;
+      // A big library on a slow link takes longer to arrive than to start.
+      bytes = await response.stream.toBytes().timeout(timeout * 4);
     } catch (_) {
       throw NetworkException(
-        'Cannot reach $name at $base. Check the address and Tailscale.',
+        'Cannot reach $name at $url. Check the address and Tailscale.',
       );
     }
-    if (res.statusCode == 401) {
-      throw ApiException('$name rejected the API key.');
+    if (status == 401) throw ApiException(rejected);
+    // A redirect or web page instead of JSON: usually a wrong port or URL base.
+    if (status >= 300 && status < 400 || _isPage(bytes)) {
+      throw WrongServerException(name);
     }
-    final text = utf8.decode(res.bodyBytes, allowMalformed: true);
-    // A web page instead of JSON: usually a wrong port or URL base.
-    if (text.trimLeft().startsWith('<')) throw _wrongServer;
-    if (res.statusCode >= 300) {
-      Object? data;
-      try {
-        data = text.isEmpty ? null : jsonDecode(text);
-      } on FormatException {
-        throw _wrongServer;
-      }
-      final detail = switch (data) {
+    if (status >= 300) {
+      final detail = switch (await _decode(bytes)) {
         [{'errorMessage': final String m}, ...] => m,
         {'message': final String m} => m,
-        _ => 'HTTP ${res.statusCode}',
+        _ => 'HTTP $status',
       };
       throw ApiException('$name: $detail');
     }
-    return text;
+    return bytes;
   }
+
+  static bool _isPage(Uint8List bytes) {
+    for (final byte in bytes) {
+      // Skip leading white space.
+      if (byte > 0x20) return byte == 0x3C;
+    }
+    return false;
+  }
+}
+
+/// Client for the v3 API shared by Sonarr and Radarr.
+class ArrClient extends Server {
+  ArrClient({
+    required super.name,
+    required super.urls,
+    required this.apiKey,
+    required super.client,
+  });
+
+  final String apiKey;
+
+  bool get configured => urls.isNotEmpty && apiKey.isNotEmpty;
+
+  @override
+  Map<String, String> get credentials => {'X-Api-Key': apiKey};
+  @override
+  String get root => 'api/v3/';
+  @override
+  String get probePath => 'ping';
+  @override
+  bool isProbeAnswer(Object? json) => json is Map && json['status'] == 'OK';
+  @override
+  String get rejected => '$name rejected the API key.';
+
+  /// Checks the address, the key and that this is the app it claims to be.
+  Future<void> test() async {
+    if (!configured) throw ApiException('Enter an address and API key.');
+    final status = await get('system/status');
+    if (status is! Map || status['appName'] != name) {
+      throw WrongServerException(name);
+    }
+  }
+
+  Future<dynamic> post(String path, Object body) =>
+      change('POST', path, body: body);
+
+  Future<dynamic> put(String path, Object body) =>
+      change('PUT', path, body: body);
+
+  Future<dynamic> delete(String path, [Map<String, String>? query]) =>
+      change('DELETE', path, query: query);
 }
 
 class Tmdb {
@@ -189,7 +279,7 @@ class Tmdb {
   bool get configured => key.isNotEmpty;
 
   /// The response body, for saving to disk.
-  Future<String> getText(String path, [Map<String, String>? query]) async {
+  Future<Uint8List> getBytes(String path, [Map<String, String>? query]) async {
     // TMDB issues both a short API key and a long "read access token".
     final isToken = key.startsWith('eyJ');
     final uri = Uri.https('api.themoviedb.org', '/3/$path', {
@@ -208,11 +298,12 @@ class Tmdb {
     if (res.statusCode != 200) {
       throw ApiException('TMDB: HTTP ${res.statusCode}');
     }
-    return utf8.decode(res.bodyBytes);
+    return res.bodyBytes;
   }
 
   /// Sonarr looks shows up by TVDB id, TMDB lists only give their own.
   Future<int?> tvdbId(int tmdbId) async =>
-      (jsonDecode(await getText('tv/$tmdbId/external_ids')) as Map)['tvdb_id']
+      (await decodeJson(await getBytes('tv/$tmdbId/external_ids'))
+              as Map)['tvdb_id']
           as int?;
 }

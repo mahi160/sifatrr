@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:http/http.dart' as http;
@@ -45,19 +46,31 @@ class CachedImage extends ImageProvider<CachedImage> {
   ) => MultiFrameImageStreamCompleter(codec: _load(decode), scale: 1);
 
   Future<ui.Codec> _load(ImageDecoderCallback decode) async {
+    Future<ui.Codec> decoded(Uint8List bytes) async =>
+        decode(await ui.ImmutableBuffer.fromUint8List(bytes));
     try {
-      var bytes = (await store.read('images', url))?.bytes;
-      if (bytes == null) {
-        final response = await client
-            .get(Uri.parse(url))
-            .timeout(const Duration(seconds: 30));
-        if (response.statusCode != 200) {
-          throw http.ClientException('HTTP ${response.statusCode}');
+      final saved = (await store.read('images', url))?.bytes;
+      if (saved != null) {
+        try {
+          return await decoded(saved);
+        } catch (_) {
+          // Damaged on disk: download it again.
         }
-        bytes = response.bodyBytes;
-        unawaited(store.write('images', url, bytes).catchError((Object _) {}));
       }
-      return await decode(await ui.ImmutableBuffer.fromUint8List(bytes));
+      final response = await client
+          .get(Uri.parse(url))
+          .timeout(const Duration(seconds: 30));
+      if (response.statusCode != 200) {
+        throw http.ClientException('HTTP ${response.statusCode}');
+      }
+      // Saved only once it decodes: a login page must not stick as a poster.
+      final codec = await decoded(response.bodyBytes);
+      unawaited(
+        store
+            .write('images', url, response.bodyBytes)
+            .catchError((Object _) {}),
+      );
+      return codec;
     } catch (_) {
       // Let a later build try again.
       scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(this));

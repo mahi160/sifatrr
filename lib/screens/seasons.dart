@@ -12,21 +12,24 @@ class Seasons extends StatefulWidget {
     super.key,
     required this.media,
     required this.services,
-    this.jellyfinId,
+    required this.changes,
+    this.jellyfin,
   });
 
   final Media media;
   final Services services;
+  final Changes changes;
 
-  /// The show's id on Jellyfin, when it is there.
-  final String? jellyfinId;
+  /// The show on Jellyfin, when it is there.
+  final JellyItem? jellyfin;
 
   @override
   State<Seasons> createState() => _SeasonsState();
 }
 
 class _SeasonsState extends State<Seasons> {
-  List<Map<String, dynamic>>? _episodes;
+  /// Each season's episodes, in order.
+  Map<int, List<Map<String, dynamic>>>? _episodes;
   String? _error;
   Map<(int, int), JellyItem> _watched = const {};
   final _open = <int>{};
@@ -43,11 +46,13 @@ class _SeasonsState extends State<Seasons> {
   @override
   void didUpdateWidget(Seasons old) {
     super.didUpdateWidget(old);
-    if (old.jellyfinId != widget.jellyfinId) _loadWatched();
+    // A new object means the library or the watch history was fetched again.
+    if (!identical(old.media.raw, widget.media.raw)) _load();
+    if (!identical(old.jellyfin, widget.jellyfin)) _loadWatched();
   }
 
   Future<void> _loadWatched() async {
-    final id = widget.jellyfinId;
+    final id = widget.jellyfin?.id;
     if (id == null) return;
     try {
       final watched = await services.watchedEpisodes(id);
@@ -59,10 +64,18 @@ class _SeasonsState extends State<Seasons> {
 
   Future<void> _load() async {
     try {
-      final episodes = await services.episodes(widget.media.id);
+      final episodes = await services.episodes(widget.media.id)
+        ..sort(
+          (a, b) =>
+              (a['episodeNumber'] as int).compareTo(b['episodeNumber'] as int),
+        );
+      final bySeason = <int, List<Map<String, dynamic>>>{};
+      for (final e in episodes) {
+        (bySeason[e['seasonNumber'] as int] ??= []).add(e);
+      }
       if (mounted) {
         setState(() {
-          _episodes = episodes;
+          _episodes = bySeason;
           _error = null;
         });
       }
@@ -71,20 +84,9 @@ class _SeasonsState extends State<Seasons> {
     }
   }
 
-  Future<void> _run(Future<void> Function() action, [String? done]) async {
-    final messenger = ScaffoldMessenger.of(context);
-    String? message = done;
-    try {
-      await action();
-    } catch (e) {
-      message = '$e';
-    }
-    if (message != null) {
-      messenger
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(message)));
-    }
-  }
+  /// Null while another change is running, which disables the button.
+  VoidCallback? _change(Future<void> Function() action, [String? done]) =>
+      widget.changes.busy ? null : () => widget.changes.run(action, done: done);
 
   @override
   Widget build(BuildContext context) {
@@ -115,14 +117,6 @@ class _SeasonsState extends State<Seasons> {
     final size = stats['sizeOnDisk'] as int? ?? 0;
     final monitored = season['monitored'] == true;
     final open = _open.contains(number);
-    final episodes =
-        [
-          for (final e in _episodes ?? const <Map<String, dynamic>>[])
-            if (e['seasonNumber'] == number) e,
-        ]..sort(
-          (a, b) =>
-              (a['episodeNumber'] as int).compareTo(b['episodeNumber'] as int),
-        );
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       decoration: BoxDecoration(
@@ -155,7 +149,7 @@ class _SeasonsState extends State<Seasons> {
                   IconButton(
                     tooltip: 'Search $name',
                     icon: const Icon(Icons.search),
-                    onPressed: () => _run(
+                    onPressed: _change(
                       () => services.searchSeason(widget.media, number),
                       'Searching $name',
                     ),
@@ -166,14 +160,13 @@ class _SeasonsState extends State<Seasons> {
                       monitored ? Icons.bookmark : Icons.bookmark_border,
                       color: monitored ? accent : null,
                     ),
-                    onPressed: () => _run(() async {
-                      await services.setSeasonMonitored(
+                    onPressed: _change(
+                      () => services.setSeasonMonitored(
                         widget.media,
                         number,
                         !monitored,
-                      );
-                      await _load();
-                    }),
+                      ),
+                    ),
                   ),
                   Icon(open ? Icons.expand_less : Icons.expand_more),
                   const SizedBox(width: 8),
@@ -194,7 +187,8 @@ class _SeasonsState extends State<Seasons> {
                 child: CircularProgressIndicator(),
               ),
             if (open)
-              for (final episode in episodes) _episode(episode),
+              for (final episode in _episodes?[number] ?? const [])
+                _episode(episode),
           ],
         ),
       ),
@@ -236,7 +230,7 @@ class _SeasonsState extends State<Seasons> {
           if (seen != null && !seen.played && seen.progress > 0)
             '${(seen.progress * 100).round()}% watched',
         ].join(' • '),
-        style: TextStyle(color: state == 'Missing' ? accent : muted),
+        style: TextStyle(color: state == 'Missing' ? accentText : muted),
       ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
@@ -251,16 +245,15 @@ class _SeasonsState extends State<Seasons> {
                 seen.played ? Icons.visibility : Icons.visibility_outlined,
                 color: seen.played ? accent : muted,
               ),
-              onPressed: () => _run(() async {
-                await services.setPlayed(seen.id, !seen.played);
-                await _loadWatched();
-              }),
+              onPressed: _change(
+                () => services.setPlayed(seen.id, !seen.played),
+              ),
             ),
           IconButton(
             tooltip: 'Search $title',
             iconSize: 20,
             icon: const Icon(Icons.search),
-            onPressed: () => _run(
+            onPressed: _change(
               () => services.searchEpisode(widget.media, id),
               'Searching episode ${episode['episodeNumber']}',
             ),
@@ -272,9 +265,9 @@ class _SeasonsState extends State<Seasons> {
               monitored ? Icons.bookmark : Icons.bookmark_border,
               color: monitored ? accent : null,
             ),
-            onPressed: () => _run(() async {
+            onPressed: _change(() async {
               await services.setEpisodeMonitored(id, !monitored);
-              if (mounted) setState(() => episode['monitored'] = !monitored);
+              episode['monitored'] = !monitored;
             }),
           ),
         ],

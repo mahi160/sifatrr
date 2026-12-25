@@ -1,4 +1,5 @@
-import 'dart:convert';
+import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -106,6 +107,18 @@ class Services {
 
   bool get configured => sonarr.configured || radarr.configured;
 
+  /// Looks for every server again, e.g. after the phone has been away.
+  void reconnect() {
+    sonarr.reconnect();
+    radarr.reconnect();
+    jellyfin.reconnect();
+  }
+
+  /// Saved answers belong to one server and user, so changing settings never
+  /// shows another's.
+  static String _key(Server server, String name, [String user = '']) =>
+      '$name@${server.urls.join(',')}$user';
+
   static List<Media> _media(dynamic json, {required bool movies}) => [
     for (final raw in json as List)
       Media(raw as Map<String, dynamic>, isMovie: movies),
@@ -128,8 +141,8 @@ class Services {
   late final _movies = _track(
     Resource<List<Media>>(
       store: store,
-      name: 'movies',
-      fetch: () => radarr.getText('movie'),
+      name: _key(radarr, 'movies'),
+      fetch: () => radarr.getBytes('movie'),
       parse: (json) => _media(json, movies: true),
     ),
   );
@@ -137,8 +150,8 @@ class Services {
   late final _series = _track(
     Resource<List<Media>>(
       store: store,
-      name: 'series',
-      fetch: () => sonarr.getText('series'),
+      name: _key(sonarr, 'series'),
+      fetch: () => sonarr.getBytes('series'),
       parse: (json) => _media(json, movies: false),
     ),
   );
@@ -158,9 +171,9 @@ class Services {
   late final discovery = _track(
     Resource<List<Media>>(
       store: store,
-      name: 'discovery',
+      name: _key(radarr, 'discovery'),
       maxAge: const Duration(hours: 6),
-      fetch: () => radarr.getText('importlist/movie', {
+      fetch: () => radarr.getBytes('importlist/movie', {
         'includeRecommendations': 'true',
         'includeTrending': 'true',
         'includePopular': 'true',
@@ -178,7 +191,7 @@ class Services {
       store: store,
       name: path,
       maxAge: const Duration(hours: 6),
-      fetch: () => tmdb.getText(path),
+      fetch: () => tmdb.getBytes(path),
       parse: (json) => [
         for (final item in json['results'] as List)
           Media(
@@ -202,12 +215,18 @@ class Services {
   late final trendingShows = _showList('trending/tv/week');
   late final popularShows = _showList('tv/popular');
 
-  Map<String, String> _range() {
-    final from = dayOf(now());
-    final to = DateTime(from.year, from.month, from.day + releaseDays + 1);
+  /// Today and [releaseDays] more. Episodes air at an instant; Radarr's release
+  /// dates are calendar days at midnight UTC, so they need UTC bounds.
+  Map<String, String> _range({bool utc = false}) {
+    final today = dayOf(now());
+    DateTime day(int offset) => (utc ? DateTime.utc : DateTime.new)(
+      today.year,
+      today.month,
+      today.day + offset,
+    );
     return {
-      'start': from.toUtc().toIso8601String(),
-      'end': to.toUtc().toIso8601String(),
+      'start': day(0).toUtc().toIso8601String(),
+      'end': day(releaseDays + 1).toUtc().toIso8601String(),
     };
   }
 
@@ -220,9 +239,9 @@ class Services {
   late final _episodeReleases = _track(
     Resource<List<Release>>(
       store: store,
-      name: 'calendar-sonarr',
+      name: _key(sonarr, 'calendar'),
       fetch: () =>
-          sonarr.getText('calendar', {..._range(), 'includeSeries': 'true'}),
+          sonarr.getBytes('calendar', {..._range(), 'includeSeries': 'true'}),
       parse: (json) => [
         for (final e in json as List)
           if (e['airDateUtc'] != null && e['series'] != null)
@@ -246,8 +265,8 @@ class Services {
   late final _movieReleases = _track(
     Resource<List<Release>>(
       store: store,
-      name: 'calendar-radarr',
-      fetch: () => radarr.getText('calendar', _range()),
+      name: _key(radarr, 'calendar'),
+      fetch: () => radarr.getBytes('calendar', _range(utc: true)),
       parse: (json) {
         const kinds = {
           'inCinemas': 'In cinemas',
@@ -298,6 +317,10 @@ class Services {
   Future<Media?> resolve(Media m) async {
     final incomplete = m.inLibrary && !m.isMovie && m.raw['statistics'] == null;
     if (!m.partial && !incomplete) return m;
+    final server = arr(movies: m.isMovie);
+    if (!server.configured) {
+      throw ApiException('Set up ${server.name} in Settings first.');
+    }
     final library = this.library(movies: m.isMovie);
     if (library.data == null) await library.load();
     for (final item in library.data ?? const <Media>[]) {
@@ -313,29 +336,38 @@ class Services {
     return found.firstOrNull;
   }
 
-  /// Cast, streaming services and similar titles from TMDB, saved for a day.
+  /// Cast, streaming services and similar titles from TMDB. Saved for a day,
+  /// and for longer when TMDB cannot be reached.
   Future<Extras?> extras(Media m, String region) async {
     if (!tmdb.configured || m.tmdbId == 0) return null;
     final name = 'title-${m.isMovie ? 'movie' : 'tv'}-${m.tmdbId}';
+    Future<Extras> parse(Uint8List body) async => Extras.fromTmdb(
+      await decodeJson(body) as Map<String, dynamic>,
+      isMovie: m.isMovie,
+      region: region,
+    );
     final saved = await store.read('data', name);
-    String? body;
     if (saved != null &&
         DateTime.now().difference(saved.at) < const Duration(days: 1)) {
-      body = utf8.decode(saved.bytes);
+      return parse(saved.bytes);
     }
-    if (body == null) {
-      body = await tmdb.getText('${m.isMovie ? 'movie' : 'tv'}/${m.tmdbId}', {
+    final Uint8List body;
+    try {
+      body = await tmdb.getBytes('${m.isMovie ? 'movie' : 'tv'}/${m.tmdbId}', {
         'append_to_response':
             '${m.isMovie ? 'credits' : 'aggregate_credits'},'
             'recommendations,videos,watch/providers',
       });
-      await store.write('data', name, utf8.encode(body));
+    } on ApiException {
+      if (saved == null) rethrow;
+      return parse(saved.bytes);
     }
-    return Extras.fromTmdb(
-      jsonDecode(body) as Map<String, dynamic>,
-      isMovie: m.isMovie,
-      region: region,
-    );
+    try {
+      await store.write('data', name, body);
+    } catch (_) {
+      // Only the next visit is slower.
+    }
+    return parse(body);
   }
 
   Future<List<Person>> radarrCast(int movieId) async => Extras.castFromRadarr(
@@ -344,10 +376,17 @@ class Services {
 
   // Actions on titles in the library.
 
+  /// Fetches what a change to [m] has made out of date.
+  Future<void> _changed(Media m) async {
+    final calendar = m.isMovie ? _movieReleases : _episodeReleases;
+    unawaited(calendar.load(force: true));
+    await library(movies: m.isMovie).load(force: true);
+  }
+
   Future<void> add(Media m, Map<String, Object?> options) async {
     await arr(movies: m.isMovie)
         .post(m.isMovie ? 'movie' : 'series', {...m.raw, ...options});
-    await library(movies: m.isMovie).load(force: true);
+    await _changed(m);
   }
 
   Future<void> _edit(Media m, Map<String, Object> change) async {
@@ -356,7 +395,7 @@ class Services {
           m.isMovie ? 'movieIds' : 'seriesIds': [m.id],
           ...change,
         });
-    await library(movies: m.isMovie).load(force: true);
+    await _changed(m);
   }
 
   Future<void> setMonitored(Media m, bool value) =>
@@ -370,7 +409,7 @@ class Services {
       '${m.isMovie ? 'movie' : 'series'}/${m.id}',
       {'deleteFiles': '$files'},
     );
-    await library(movies: m.isMovie).load(force: true);
+    await _changed(m);
   }
 
   Future<void> _command(Media m, Map<String, Object> command) =>
@@ -417,11 +456,13 @@ class Services {
     await _series.load(force: true);
   }
 
-  Future<void> setEpisodeMonitored(int episode, bool value) =>
-      sonarr.put('episode/monitor', {
-        'episodeIds': [episode],
-        'monitored': value,
-      });
+  Future<void> setEpisodeMonitored(int episode, bool value) async {
+    await sonarr.put('episode/monitor', {
+      'episodeIds': [episode],
+      'monitored': value,
+    });
+    await _series.load(force: true);
+  }
 
   Future<List<Map<String, dynamic>>> episodes(int seriesId) async =>
       (await sonarr.get('episode', {
@@ -446,14 +487,16 @@ class Services {
   late final watched = _track(
     Resource<WatchIndex>(
       store: store,
-      name: 'jellyfin-items',
+      name: _key(jellyfin, 'items', jellyfin.userId),
       maxAge: const Duration(minutes: 2),
-      fetch: () => jellyfin.getText('Items', {
+      fetch: () => jellyfin.getBytes('Items', {
         ..._me,
         'recursive': 'true',
         'includeItemTypes': 'Movie,Series',
         'fields': 'ProviderIds',
         'enableImages': 'false',
+        // A film inside a collection must still be listed itself.
+        'collapseBoxSetItems': 'false',
       }),
       parse: WatchIndex.parse,
     ),
@@ -466,9 +509,9 @@ class Services {
   ) => _track(
     Resource<List<JellyItem>>(
       store: store,
-      name: name,
+      name: _key(jellyfin, name, jellyfin.userId),
       maxAge: const Duration(minutes: 1),
-      fetch: () => jellyfin.getText(path, {..._me, ...query, 'limit': '20'}),
+      fetch: () => jellyfin.getBytes(path, {..._me, ...query, 'limit': '20'}),
       parse: (json) => [
         for (final raw in json['Items'] as List)
           JellyItem(raw as Map<String, dynamic>),
@@ -476,12 +519,12 @@ class Services {
     ),
   );
 
-  late final resume = _playlist('jellyfin-resume', 'UserItems/Resume', {
+  late final resume = _playlist('resume', 'UserItems/Resume', {
     'mediaTypes': 'Video',
   });
 
   // Part-watched episodes are already under Continue watching.
-  late final nextUp = _playlist('jellyfin-nextup', 'Shows/NextUp', {
+  late final nextUp = _playlist('nextup', 'Shows/NextUp', {
     'enableResumable': 'false',
   });
 
@@ -489,16 +532,26 @@ class Services {
     if (jellyfin.configured) ...[watched, resume, nextUp],
   ];
 
+  /// What has been watched; empty without Jellyfin.
+  WatchIndex get watchIndex =>
+      jellyfin.configured ? watched.data ?? WatchIndex.empty : WatchIndex.empty;
+
+  // Built once per loaded library: every card on Home looks titles up.
+  final _byKey = Expando<Map<String, Media>>();
+
   /// The Sonarr or Radarr title behind something Jellyfin lists.
   Media? mediaFor(JellyItem item) {
-    final index = watched.data;
     // The index's copy has the provider ids; an episode goes by its show's.
-    final entry = index?.byId(item.isEpisode ? item.seriesId : item.id);
-    if (entry == null) return null;
-    final single = WatchIndex([entry]);
-    final movies = entry.isMovie;
-    for (final m in library(movies: movies).data ?? const <Media>[]) {
-      if (single.find(m) != null) return m;
+    final entry = watched.data?.byId(item.isEpisode ? item.seriesId : item.id);
+    if (entry == null || !arr(movies: entry.isMovie).configured) return null;
+    final titles = library(movies: entry.isMovie).data;
+    if (titles == null) return null;
+    final index = _byKey[titles] ??= {
+      for (final m in titles)
+        for (final key in WatchIndex.keysOfMedia(m)) key: m,
+    };
+    for (final key in WatchIndex.keysOfItem(entry)) {
+      if (index[key] case final m?) return m;
     }
     return null;
   }

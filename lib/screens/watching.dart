@@ -1,17 +1,27 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../data.dart';
 import '../jellyfin.dart';
 import '../media.dart';
 import '../widgets.dart';
 
-void openInJellyfin(Services services, String itemId) => launchUrl(
-  Uri.parse('${services.jellyfin.base}/web/#/details?id=$itemId'),
-  mode: LaunchMode.externalApplication,
-);
+Future<void> openInJellyfin(
+  BuildContext context,
+  Services services,
+  String itemId,
+) async {
+  final messenger = ScaffoldMessenger.of(context);
+  final String base;
+  try {
+    // Home and Tailscale addresses differ; use the one that works right now.
+    base = await services.jellyfin.address();
+  } catch (e) {
+    messenger.showSnackBar(SnackBar(content: Text('$e')));
+    return;
+  }
+  if (!context.mounted) return;
+  await openLink(context, Uri.parse('$base/web/#/details?id=$itemId'));
+}
 
 /// A wide card for something on Jellyfin. It opens the title's page when
 /// Sonarr or Radarr know it, and Jellyfin itself when they do not.
@@ -47,8 +57,9 @@ class WatchCard extends StatelessWidget {
       chip: chip,
       chipIcon: chipIcon,
       progress: progress,
-      onTap: () =>
-          media != null ? onOpen(media) : openInJellyfin(services, item.id),
+      onTap: () => media != null
+          ? onOpen(media)
+          : openInJellyfin(context, services, item.id),
     );
   }
 }
@@ -76,7 +87,7 @@ class WatchRail extends StatelessWidget {
       children: [
         SectionHeader(title, subtitle: subtitle),
         SizedBox(
-          height: 184,
+          height: WideCard.heightFor(context),
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -109,42 +120,23 @@ class NowPlaying extends StatefulWidget {
   State<NowPlaying> createState() => _NowPlayingState();
 }
 
-class _NowPlayingState extends State<NowPlaying> {
-  static const _every = Duration(seconds: 10);
-
+class _NowPlayingState extends State<NowPlaying> with Polling {
   List<Playing> _playing = const [];
-  Timer? _timer;
-  bool _loading = false;
 
   @override
-  void initState() {
-    super.initState();
-    _load();
-    _timer = Timer.periodic(_every, (_) {
-      final state = WidgetsBinding.instance.lifecycleState;
-      final visible =
-          widget.active &&
-          (state == null || state == AppLifecycleState.resumed) &&
-          (ModalRoute.of(context)?.isCurrent ?? true);
-      if (visible) _load();
-    });
-  }
+  Duration get every => const Duration(seconds: 10);
+
+  @override
+  bool get shown => widget.active;
 
   @override
   void didUpdateWidget(NowPlaying old) {
     super.didUpdateWidget(old);
-    if (widget.active && !old.active) _load();
+    if (widget.active && !old.active) pollNow();
   }
 
   @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _load() async {
-    if (_loading) return;
-    _loading = true;
+  Future<void> poll() async {
     try {
       final playing = await widget.services.nowPlaying();
       if (!mounted) return;
@@ -160,8 +152,6 @@ class _NowPlayingState extends State<NowPlaying> {
     } catch (_) {
       // The other Jellyfin lists report that it is unreachable.
       if (mounted) setState(() => _playing = const []);
-    } finally {
-      _loading = false;
     }
   }
 

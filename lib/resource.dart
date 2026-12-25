@@ -1,4 +1,4 @@
-import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -18,8 +18,8 @@ class Resource<T> extends ChangeNotifier {
   final Store store;
   final String name;
 
-  /// The server's JSON text.
-  final Future<String> Function() fetch;
+  /// The server's JSON, as sent.
+  final Future<Uint8List> Function() fetch;
   final T Function(dynamic json) parse;
   final Duration maxAge;
 
@@ -31,15 +31,21 @@ class Resource<T> extends ChangeNotifier {
   DateTime? _updated;
   bool _restored = false;
   Future<void>? _running;
+  Future<void>? _queued;
 
   /// Never throws; see [error].
   Future<void> load({bool force = false}) {
     final running = _running;
-    if (running != null) {
-      // A forced load must not settle for a request that started earlier.
-      return force ? running.then((_) => load(force: true)) : running;
+    if (running == null) {
+      return _running = _load(force).whenComplete(() => _running = null);
     }
-    return _running = _load(force).whenComplete(() => _running = null);
+    if (!force) return running;
+    // A forced load must not settle for a request that started earlier, but one
+    // more request serves everyone who asks meanwhile.
+    return _queued ??= running.then((_) {
+      _queued = null;
+      return load(force: true);
+    });
   }
 
   Future<void> _load(bool force) async {
@@ -49,7 +55,7 @@ class Resource<T> extends ChangeNotifier {
       try {
         final saved = await store.read('data', name);
         if (saved != null) {
-          data = parse(await decodeJson(utf8.decode(saved.bytes)));
+          data = parse(await decodeJson(saved.bytes));
           _updated = saved.at;
           notifyListeners();
         }
@@ -71,14 +77,14 @@ class Resource<T> extends ChangeNotifier {
       error = null;
       _updated = DateTime.now();
       try {
-        await store.write('data', name, utf8.encode(body));
+        await store.write('data', name, body);
       } catch (_) {
         // Only the next start is slower.
       }
-    } on FormatException {
+    } on ApiException catch (e) {
+      error = e.message;
+    } catch (_) {
       error = 'The server sent an answer that could not be read.';
-    } catch (e) {
-      error = '$e';
     }
     loading = false;
     notifyListeners();

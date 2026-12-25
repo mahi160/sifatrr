@@ -1,135 +1,43 @@
-import 'dart:convert';
-
-import 'package:http/http.dart' as http;
-
 import 'api.dart';
 import 'media.dart';
 
 typedef JellyfinSession = ({String token, String userId, String userName});
 
 /// Client for one user's Jellyfin.
-class Jellyfin {
+class Jellyfin extends Server {
   Jellyfin({
-    required List<String> urls,
+    required super.urls,
     required this.token,
     required this.userId,
     required this.deviceId,
     required this.version,
-    required this.client,
-  }) : urls = urls.map(normalizeUrl).where((u) => u.isNotEmpty).toList();
+    required super.client,
+  }) : super(name: 'Jellyfin');
 
-  final List<String> urls;
   final String token;
   final String userId;
   final String deviceId;
   final String version;
-  final http.Client client;
-  String? _base;
 
   bool get configured =>
       urls.isNotEmpty && token.isNotEmpty && userId.isNotEmpty;
 
-  /// The address in use, or the first one while none has answered yet.
-  String get base => _base ?? urls.first;
-
-  Map<String, String> get _headers => {
+  @override
+  Map<String, String> get credentials => {
     'Authorization':
         'MediaBrowser Client="Trakrr", Device="Phone", '
         'DeviceId="$deviceId", Version="$version"'
         '${token.isEmpty ? '' : ', Token="$token"'}',
   };
-
-  Future<String> _probe() {
-    if (urls.isEmpty) throw ApiException('Enter the Jellyfin address.');
-    return firstAnswering(
-      urls,
-      (url) async => _checkJson(
-        await _send(
-          'GET',
-          url,
-          'System/Info/Public',
-          timeout: const Duration(seconds: 6),
-        ),
-      ),
-    );
-  }
-
-  ApiException get _wrongServer =>
-      ApiException('That address did not answer like Jellyfin.');
-
-  Object? _checkJson(String body) {
-    try {
-      return jsonDecode(body);
-    } on FormatException {
-      throw _wrongServer;
-    }
-  }
-
-  Future<String> _send(
-    String method,
-    String base,
-    String path, {
-    Map<String, String>? query,
-    Object? body,
-    Duration timeout = const Duration(seconds: 30),
-  }) async {
-    final http.Response res;
-    try {
-      final request = http.Request(
-        method,
-        Uri.parse('$base/$path').replace(queryParameters: query),
-      )..headers.addAll(_headers);
-      if (body != null) {
-        request.headers['Content-Type'] = 'application/json';
-        request.body = jsonEncode(body);
-      }
-      res = await client
-          .send(request)
-          .then(http.Response.fromStream)
-          .timeout(timeout);
-    } catch (_) {
-      throw NetworkException(
-        'Cannot reach Jellyfin at $base. Check the address and Tailscale.',
-      );
-    }
-    if (res.statusCode == 401) {
-      throw ApiException(
-        token.isEmpty
-            ? 'Jellyfin rejected that sign-in.'
-            : 'Jellyfin signed this phone out. Sign in again in Settings.',
-      );
-    }
-    final text = utf8.decode(res.bodyBytes, allowMalformed: true);
-    if (text.trimLeft().startsWith('<')) throw _wrongServer;
-    if (res.statusCode >= 300) {
-      throw ApiException('Jellyfin: HTTP ${res.statusCode}');
-    }
-    return text;
-  }
-
-  Future<String> getText(String path, [Map<String, String>? query]) async {
-    final base = _base ??= await _probe();
-    try {
-      return await _send('GET', base, path, query: query);
-    } on NetworkException {
-      final next = _base = await _probe();
-      return _send('GET', next, path, query: query);
-    }
-  }
-
-  Future<dynamic> get(String path, [Map<String, String>? query]) async =>
-      _checkJson(await getText(path, query));
-
-  Future<dynamic> _change(
-    String method,
-    String path, {
-    Map<String, String>? query,
-    Object? body,
-  }) async {
-    final base = _base ??= await _probe();
-    final text = await _send(method, base, path, query: query, body: body);
-    return text.isEmpty ? null : _checkJson(text);
-  }
+  @override
+  String get probePath => 'System/Info/Public';
+  @override
+  bool isProbeAnswer(Object? json) =>
+      json is Map && json['ProductName'] == 'Jellyfin Server';
+  @override
+  String get rejected => token.isEmpty
+      ? 'Jellyfin rejected that sign-in.'
+      : 'Jellyfin signed this phone out. Sign in again in Settings.';
 
   // Sign-in. The password is sent once and never kept.
 
@@ -137,7 +45,7 @@ class Jellyfin {
       await get('QuickConnect/Enabled') == true;
 
   Future<({String secret, String code})> startQuickConnect() async {
-    final result = await _change('POST', 'QuickConnect/Initiate');
+    final result = await change('POST', 'QuickConnect/Initiate');
     return (secret: result['Secret'] as String, code: result['Code'] as String);
   }
 
@@ -154,7 +62,7 @@ class Jellyfin {
   );
 
   Future<JellyfinSession> finishQuickConnect(String secret) async => _session(
-    await _change(
+    await change(
       'POST',
       'Users/AuthenticateWithQuickConnect',
       body: {'Secret': secret},
@@ -163,16 +71,16 @@ class Jellyfin {
 
   Future<JellyfinSession> signIn(String user, String password) async =>
       _session(
-        await _change(
+        await change(
           'POST',
           'Users/AuthenticateByName',
           body: {'Username': user, 'Pw': password},
         ),
       );
 
-  Future<void> signOut() => _change('POST', 'Sessions/Logout');
+  Future<void> signOut() => change('POST', 'Sessions/Logout');
 
-  Future<void> setPlayed(String itemId, bool played) => _change(
+  Future<void> setPlayed(String itemId, bool played) => change(
     played ? 'POST' : 'DELETE',
     'UserPlayedItems/$itemId',
     query: {'userId': userId},
@@ -199,9 +107,13 @@ class JellyItem {
   String get title => seriesName ?? name;
 
   /// What tells this one apart under its title.
-  String get detail => isEpisode
-      ? 'S$season • E$number${name.isEmpty ? '' : ' - $name'}'
-      : '${year ?? ''}';
+  String get detail {
+    if (!isEpisode) return '${year ?? ''}';
+    return [
+      if (season != null && number != null) 'S$season • E$number',
+      if (name.isNotEmpty) name,
+    ].join(' - ');
+  }
 
   Map get _user => raw['UserData'] as Map? ?? const {};
 
@@ -226,10 +138,7 @@ class WatchIndex {
   WatchIndex(this.items) {
     for (final item in items) {
       _byId[item.id] = item;
-      for (final key in _keys(item.isMovie, {
-        for (final source in const ['Tmdb', 'Tvdb', 'Imdb'])
-          source: item.provider(source),
-      })) {
+      for (final key in keysOfItem(item)) {
         // Two copies of a film: the watched one counts.
         if (!(_byKey[key]?.played ?? false)) _byKey[key] = item;
       }
@@ -247,6 +156,18 @@ class WatchIndex {
   final _byKey = <String, JellyItem>{};
   final _byId = <String, JellyItem>{};
 
+  /// What both sides know a title by, most reliable first.
+  static Iterable<String> keysOfItem(JellyItem item) => _keys(item.isMovie, {
+    for (final source in const ['Tmdb', 'Tvdb', 'Imdb'])
+      source: item.provider(source),
+  });
+
+  static Iterable<String> keysOfMedia(Media m) => _keys(m.isMovie, {
+    'Tmdb': '${m.tmdbId}',
+    'Tvdb': '${m.tvdbId}',
+    'Imdb': m.imdbId,
+  });
+
   static Iterable<String> _keys(bool movie, Map<String, String?> ids) sync* {
     // TMDB numbers movies and shows separately; TVDB ids are for shows.
     final order = movie
@@ -263,11 +184,7 @@ class WatchIndex {
   JellyItem? byId(String? id) => _byId[id];
 
   JellyItem? find(Media m) {
-    for (final key in _keys(m.isMovie, {
-      'Tmdb': '${m.tmdbId}',
-      'Tvdb': '${m.tvdbId}',
-      'Imdb': m.imdbId,
-    })) {
+    for (final key in keysOfMedia(m)) {
       final item = _byKey[key];
       if (item != null) return item;
     }

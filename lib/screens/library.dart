@@ -109,7 +109,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   child: PosterGrid(
                     items: _visible(
                       widget.services.owned,
-                      widget.services.watched.data ?? WatchIndex.empty,
+                      widget.services.watchIndex,
                     ),
                     onOpen: widget.onOpen,
                     badge: (m) => m.downloaded ? 'Downloaded' : null,

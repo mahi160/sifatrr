@@ -35,7 +35,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           child: Synced(
             resources: [
               if (s.radarr.configured) s.discovery,
-              if (s.tmdb.configured) ...[s.trendingShows, s.popularShows],
+              if (_showLists) ...[s.trendingShows, s.popularShows],
               ...s.libraries,
             ],
             builder: _content,
@@ -45,29 +45,30 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     );
   }
 
+  /// Show lists come from TMDB, and opening one needs Sonarr.
+  bool get _showLists =>
+      widget.services.tmdb.configured && widget.services.sonarr.configured;
+
   Widget _content(BuildContext context, List<String> errors) {
     final s = widget.services;
     List<Media> movies(String flag) => [
-      for (final m in s.discovery.data ?? const <Media>[])
-        if (m.raw[flag] == true) m,
+      if (s.radarr.configured)
+        for (final m in s.discovery.data ?? const <Media>[])
+          if (m.raw[flag] == true) m,
     ];
+    final trending = _showLists ? s.trendingShows.data : null;
+    final popular = _showLists ? s.popularShows.data : null;
     final owned = {for (final m in s.owned) (m.isMovie, m.tmdbId)};
     final sections = [
       (
         'Trending',
         'Being watched this week',
-        interleave([
-          movies('isTrending'),
-          s.trendingShows.data ?? const <Media>[],
-        ]),
+        interleave([movies('isTrending'), trending ?? const <Media>[]]),
       ),
       (
         'Popular',
         'Favourites right now',
-        interleave([
-          movies('isPopular'),
-          s.popularShows.data ?? const <Media>[],
-        ]),
+        interleave([movies('isPopular'), popular ?? const <Media>[]]),
       ),
       (
         'For you',
@@ -82,7 +83,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       ),
       children: [
         Errors(errors),
-        if (!widget.services.tmdb.configured && _kind != Kind.movies)
+        if (!s.tmdb.configured && s.sonarr.configured && _kind != Kind.movies)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
             child: Material(

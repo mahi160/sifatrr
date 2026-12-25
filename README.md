@@ -26,7 +26,8 @@ from Trakrr the first time.
 The Android id is still `com.mahi.sifatrr` (the first name), so that older
 installs update in place.
 
-To publish one: bump `version:` in `pubspec.yaml`, commit, run `./release.sh`.
+To publish one: bump `version:` in `pubspec.yaml` (both parts of `x.y.z+build`),
+commit, run `./release.sh`. It refuses to publish an APK signed with another key.
 
 ## Setup (in the app)
 
@@ -34,7 +35,8 @@ The first launch walks through each service; every step can be skipped, and
 Settings changes them later. For each server:
 
 - address, e.g. `192.168.1.10:8989` (add the URL base if you use one)
-- optional Tailscale address; whichever answers first is used
+- optional Tailscale address; whichever answers first is used. API keys are only
+  sent to an address that answers like that server
 - API key (Sonarr/Radarr: Settings > General > Security)
 
 Jellyfin takes no key: sign in with a Quick Connect code, or with a password

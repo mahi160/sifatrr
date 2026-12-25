@@ -38,6 +38,7 @@ class Updater extends ChangeNotifier {
 
   String? available;
   Uri? _apk;
+  int? _size;
 
   /// 0 to 1 while downloading.
   double? progress;
@@ -69,9 +70,12 @@ class Updater extends ChangeNotifier {
           .where((a) => (a['name'] as String).endsWith('.apk'))
           .firstOrNull;
       if (apk == null || !isNewer(tag, version)) {
+        // Frees the download of the version now installed.
+        unawaited(store.clear('updates').catchError((Object _) {}));
         return 'You have the latest version.';
       }
       available = tag;
+      _size = apk['size'] as int?;
       _apk = Uri.parse(apk['browser_download_url'] as String);
       notifyListeners();
       return 'Version $tag is available.';
@@ -89,7 +93,8 @@ class Updater extends ChangeNotifier {
     try {
       final key = 'trakrr-$available.apk';
       // Kept from an earlier try, e.g. before installs were allowed.
-      if (await store.read('updates', key) == null) {
+      final saved = await store.read('updates', key);
+      if (saved == null || !_complete(saved.bytes.length)) {
         await _download(url, key);
       }
       await channel.invokeMethod('install', store.path('updates', key));
@@ -100,8 +105,13 @@ class Updater extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Whether [length] is what GitHub says the APK weighs.
+  bool _complete(int length) => _size == null || length == _size;
+
   Future<void> _download(Uri url, String key) async {
-    final response = await client.send(http.Request('GET', url));
+    final response = await client
+        .send(http.Request('GET', url))
+        .timeout(const Duration(seconds: 30));
     if (response.statusCode != 200) {
       throw http.ClientException('HTTP ${response.statusCode}');
     }
@@ -117,7 +127,7 @@ class Updater extends ChangeNotifier {
         notifyListeners();
       }
     }
-    if (total > 0 && bytes.length != total) {
+    if (total > 0 && bytes.length != total || !_complete(bytes.length)) {
       throw http.ClientException('Incomplete download');
     }
     await store.clear('updates');
