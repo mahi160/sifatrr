@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
@@ -29,7 +31,11 @@ Future<void> main() async {
   final info = await PackageInfo.fromPlatform();
   unawaited(store.trim('images', 200 << 20));
   unawaited(store.trim('data', 30 << 20));
-  runApp(TrakrrApp(client: http.Client(), store: store, version: info.version));
+  // An address left behind by a change of network fails soon, not in 30 seconds.
+  final client = IOClient(
+    HttpClient()..connectionTimeout = const Duration(seconds: 8),
+  );
+  runApp(TrakrrApp(client: client, store: store, version: info.version));
 }
 
 class TrakrrApp extends StatefulWidget {
@@ -115,6 +121,9 @@ class Shell extends StatefulWidget {
 }
 
 class _ShellState extends State<Shell> with WidgetsBindingObserver {
+  /// An event each time Android gains or loses a network, VPNs included.
+  static const _networks = EventChannel('trakrr/network');
+  StreamSubscription<Object?>? _networkChanges;
   Settings? _settings;
   Services? _services;
   late final _updater = Updater(
@@ -135,6 +144,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _networkChanges = _networks.receiveBroadcastStream().listen(
+      (_) => _reconnect(),
+    );
     Settings.load().then(
       _apply,
       // Unreadable storage (e.g. restored backup): start over in Settings.
@@ -146,6 +158,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _networkChanges?.cancel();
     _opening.dispose();
     _query.dispose();
     _searchFocus.dispose();
@@ -165,10 +178,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
-    // The phone may have left home, or come back.
+    _reconnect();
+    _updater.check();
+  }
+
+  /// The phone may have left home, or come back.
+  void _reconnect() {
     _services?.reconnect();
     _services?.refreshStale();
-    _updater.check();
   }
 
   void _apply(Settings settings) {

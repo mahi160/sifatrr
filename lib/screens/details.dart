@@ -331,126 +331,145 @@ class _DetailsScreenState extends State<DetailsScreen> {
         ? extras.cast
         : _radarrCast;
     const side = EdgeInsets.symmetric(horizontal: 16);
-    // Not a ListView: that drops open seasons and stops watching downloads once
-    // they scroll far enough away.
-    return SingleChildScrollView(
-      padding: EdgeInsets.only(
-        top: MediaQuery.paddingOf(context).top + 16,
-        bottom: MediaQuery.paddingOf(context).bottom + 24,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Center(
-            child: SizedBox(
-              width: posterWidth,
-              height: posterWidth * 1.5 + 14,
-              child: Stack(
-                alignment: Alignment.bottomCenter,
-                children: [
-                  Positioned.fill(
-                    bottom: 14,
-                    child: Artwork(
-                      url: media.poster,
-                      title: media.title,
-                      width: posterWidth,
-                      size: 'w780',
-                      radius: 24,
+    final padding = MediaQuery.paddingOf(context);
+    // Each part stays alive while scrolled away, keeping open seasons and the
+    // watch on downloads. Only the episodes are built as they come into view.
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: EdgeInsets.only(top: padding.top + 16),
+          sliver: _section([
+            Center(
+              child: SizedBox(
+                width: posterWidth,
+                height: posterWidth * 1.5 + 14,
+                child: Stack(
+                  alignment: Alignment.bottomCenter,
+                  children: [
+                    Positioned.fill(
+                      bottom: 14,
+                      child: Artwork(
+                        url: media.poster,
+                        title: media.title,
+                        width: posterWidth,
+                        size: 'w780',
+                        radius: 24,
+                      ),
                     ),
-                  ),
-                  if (media.inLibrary) const InLibraryBadge(),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          Padding(
-            padding: side,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: _summary(media),
-            ),
-          ),
-          const SizedBox(height: 18),
-          Padding(padding: side, child: _actions(media)),
-          if (_onJellyfin case final item?) _jellyfin(item),
-          if (media.inLibrary)
-            Downloads(
-              key: const ValueKey('downloads'),
-              media: media,
-              services: services,
-              onFinished: () => _library.load(force: true),
-            ),
-          if (media.overview.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
-              child: InkWell(
-                onTap: () => setState(() => _expanded = !_expanded),
-                child: Text(
-                  media.overview,
-                  maxLines: _expanded ? null : 4,
-                  overflow: _expanded ? null : TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Color(0xFFCFCBD3),
-                    fontSize: 14,
-                    height: 1.45,
-                  ),
+                    if (media.inLibrary) const InLibraryBadge(),
+                  ],
                 ),
               ),
             ),
-          if (media.fileFacts.isNotEmpty) ...[
-            const SectionHeader('File'),
+            const SizedBox(height: 14),
             Padding(
               padding: side,
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [for (final fact in media.fileFacts) FactTag(fact)],
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: _summary(media),
               ),
             ),
-          ],
-          if (!media.isMovie && media.inLibrary)
-            Seasons(
-              key: const ValueKey('seasons'),
-              media: media,
-              services: services,
-              changes: _changes,
-              jellyfin: _onJellyfin,
-            ),
-          if (cast.isNotEmpty) ...[const SectionHeader('Cast'), CastRail(cast)],
-          if (extras != null) ...[
-            SectionHeader(
-              'Where to watch',
-              subtitle: 'In ${extras.region}, from JustWatch',
-            ),
-            if (extras.providers.isEmpty)
-              const Padding(
-                padding: side,
-                child: Text(
-                  'No streaming listings.',
-                  style: TextStyle(color: muted),
+            const SizedBox(height: 18),
+            Padding(padding: side, child: _actions(media)),
+            if (_onJellyfin case final item?) _jellyfin(item),
+            if (media.inLibrary)
+              Downloads(
+                key: const ValueKey('downloads'),
+                media: media,
+                services: services,
+                onFinished: () => _library.load(force: true),
+              ),
+            if (media.overview.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+                child: InkWell(
+                  onTap: () => setState(() => _expanded = !_expanded),
+                  child: Text(
+                    media.overview,
+                    maxLines: _expanded ? null : 4,
+                    overflow: _expanded ? null : TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFFCFCBD3),
+                      fontSize: 14,
+                      height: 1.45,
+                    ),
+                  ),
                 ),
-              )
-            else
-              ProviderRail(extras.providers),
-            if (extras.similar.isNotEmpty) ...[
-              const SectionHeader('More like this'),
-              PosterRail(items: extras.similar, onOpen: _open),
+              ),
+            if (media.fileFacts.isNotEmpty) ...[
+              const SectionHeader('File'),
+              Padding(
+                padding: side,
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [for (final fact in media.fileFacts) FactTag(fact)],
+                ),
+              ),
             ],
-          ],
-          if (_extrasError != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-              child: Text(_extrasError!, style: const TextStyle(color: muted)),
-            ),
-          if (media.about.isNotEmpty) ...[
-            const SectionHeader('About'),
-            Padding(padding: side, child: AboutTable(media.about)),
-          ],
-        ],
-      ),
+          ]),
+        ),
+        if (!media.isMovie && media.inLibrary)
+          Seasons(
+            key: const ValueKey('seasons'),
+            media: media,
+            services: services,
+            changes: _changes,
+            jellyfin: _onJellyfin,
+          ),
+        SliverPadding(
+          key: const ValueKey('rest'),
+          padding: EdgeInsets.only(bottom: padding.bottom + 24),
+          sliver: _section([
+            if (cast.isNotEmpty) ...[
+              const SectionHeader('Cast'),
+              CastRail(cast),
+            ],
+            if (extras != null) ...[
+              SectionHeader(
+                'Where to watch',
+                subtitle: 'In ${extras.region}, from JustWatch',
+              ),
+              if (extras.providers.isEmpty)
+                const Padding(
+                  padding: side,
+                  child: Text(
+                    'No streaming listings.',
+                    style: TextStyle(color: muted),
+                  ),
+                )
+              else
+                ProviderRail(extras.providers),
+              if (extras.similar.isNotEmpty) ...[
+                const SectionHeader('More like this'),
+                PosterRail(items: extras.similar, onOpen: _open),
+              ],
+            ],
+            if (_extrasError != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                child: Text(
+                  _extrasError!,
+                  style: const TextStyle(color: muted),
+                ),
+              ),
+            if (media.about.isNotEmpty) ...[
+              const SectionHeader('About'),
+              Padding(padding: side, child: AboutTable(media.about)),
+            ],
+          ]),
+        ),
+      ],
     );
   }
+
+  /// Full-width widgets as one part of the page.
+  Widget _section(List<Widget> children) => SliverToBoxAdapter(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    ),
+  );
 
   List<Widget> _summary(Media media) {
     final state = [

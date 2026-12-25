@@ -4,12 +4,23 @@ import android.content.Intent
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity : FlutterActivity() {
+    private var networks: NetworkChanges? = null
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        networks?.onCancel(null)
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        networks = NetworkChanges(this)
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "trakrr/network")
+            .setStreamHandler(networks)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "trakrr/update")
             .setMethodCallHandler { call, result ->
                 if (call.method != "install") return@setMethodCallHandler result.notImplemented()

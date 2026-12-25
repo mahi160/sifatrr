@@ -40,26 +40,62 @@ String normalizeUrl(String input) {
   return url;
 }
 
-/// Asks every address at once and keeps the first that answers.
-Future<String> _firstAnswering(
+/// Whether what is sent to [url] is encrypted: by HTTPS, or by Tailscale.
+bool isEncrypted(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null) return false;
+  final host = uri.host;
+  if (uri.scheme == 'https' || host.endsWith('.ts.net')) return true;
+  if (host.startsWith('fd7a:115c:a1e0:')) return true;
+  // Tailscale's addresses are 100.64.0.0/10.
+  final parts = host.split('.').map(int.tryParse).toList();
+  if (parts.length != 4 || parts.contains(null)) return false;
+  return parts[0] == 100 && parts[1]! >= 64 && parts[1]! < 128;
+}
+
+/// Asks every address at once and keeps the first that answers, except that a
+/// plain one waits [patience] for an encrypted one to answer too.
+Future<String> _choose(
   List<String> urls,
-  Future<void> Function(String url) check,
-) {
+  Future<void> Function(String url) check, {
+  Duration patience = const Duration(milliseconds: 1500),
+}) {
   final found = Completer<String>();
+  var pending = urls.length;
+  var encryptedPending = urls.where(isEncrypted).length;
+  String? plain;
   Object? firstError;
-  var failures = 0;
+  Timer? timer;
+  void choose(String url) {
+    if (found.isCompleted) return;
+    timer?.cancel();
+    found.complete(url);
+  }
+
   for (final url in urls) {
-    check(url).then(
-      (_) {
-        if (!found.isCompleted) found.complete(url);
-      },
-      onError: (Object e) {
-        firstError ??= e;
-        if (++failures == urls.length && !found.isCompleted) {
-          found.completeError(firstError!);
-        }
-      },
-    );
+    final encrypted = isEncrypted(url);
+    check(url)
+        .then(
+          (_) {
+            if (encrypted) return choose(url);
+            plain ??= url;
+            if (!found.isCompleted) {
+              timer ??= Timer(patience, () => choose(plain!));
+            }
+          },
+          onError: (Object e) {
+            firstError ??= e;
+          },
+        )
+        .then((_) {
+          pending--;
+          if (encrypted) encryptedPending--;
+          // Nothing better is coming.
+          if (plain != null && encryptedPending == 0) choose(plain!);
+          if (pending == 0 && !found.isCompleted) {
+            found.completeError(firstError!);
+          }
+        });
   }
   return found.future;
 }
@@ -91,6 +127,9 @@ abstract class Server {
   String? _last;
   Future<String>? _probing;
 
+  /// Counts [reconnect]s, to tell answers from an earlier network apart.
+  int _network = 0;
+
   /// The address in use, or the best guess while none has answered.
   String get base => _base ?? _last ?? urls.first;
 
@@ -99,20 +138,31 @@ abstract class Server {
   void reconnect() {
     _last = _base ?? _last;
     _base = null;
+    _probing = null;
+    _network++;
   }
 
   /// The address that answers.
   Future<String> address() {
     final known = _base;
     if (known != null) return Future.value(known);
-    return _probing ??= _probe()
-        .then((url) => _base = url)
-        .whenComplete(() => _probing = null);
+    return _probing ??= _look();
+  }
+
+  Future<String> _look() async {
+    final network = _network;
+    try {
+      final url = await _probe();
+      if (network == _network) _base = url;
+      return url;
+    } finally {
+      if (network == _network) _probing = null;
+    }
   }
 
   Future<String> _probe() async {
     if (urls.isEmpty) throw ApiException('Set up $name in Settings first.');
-    return _firstAnswering(urls, (url) async {
+    return _choose(urls, (url) async {
       final answer = await _decode(
         await _send(
           'GET',
@@ -128,13 +178,17 @@ abstract class Server {
 
   /// The response body as sent, for saving to disk.
   Future<Uint8List> getBytes(String path, [Map<String, String>? query]) async {
-    final url = await address();
+    final network = _network;
+    String? url;
     try {
+      url = await address();
       return await _send('GET', url, '$root$path', query: query);
     } on ApiException catch (e) {
       if (e is! NetworkException && e is! WrongServerException) rethrow;
+      // No address answered, and the phone is still on the same network.
+      if (url == null && network == _network) rethrow;
       // Try once more, with whichever address answers now.
-      reconnect();
+      if (network == _network) reconnect();
       return _send('GET', await address(), '$root$path', query: query);
     }
   }

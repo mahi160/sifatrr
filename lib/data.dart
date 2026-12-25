@@ -131,10 +131,10 @@ class Services {
     return resource;
   }
 
-  /// Fetches again whatever has aged, e.g. when the app comes back.
+  /// Fetches again whatever has aged or failed, e.g. when the app comes back.
   void refreshStale() {
     for (final resource in _used) {
-      resource.load();
+      resource.load(force: resource.error != null);
     }
   }
 

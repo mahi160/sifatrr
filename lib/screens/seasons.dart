@@ -88,17 +88,24 @@ class _SeasonsState extends State<Seasons> {
   VoidCallback? _change(Future<void> Function() action, [String? done]) =>
       widget.changes.busy ? null : () => widget.changes.run(action, done: done);
 
+  /// Slivers, so a season of hundreds only builds the rows near the screen.
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const SectionHeader('Seasons'),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Text(_error!, style: const TextStyle(color: muted)),
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SectionHeader('Seasons'),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(_error!, style: const TextStyle(color: muted)),
+                ),
+            ],
           ),
+        ),
         for (final season in widget.media.seasons) _season(season),
       ],
     );
@@ -110,22 +117,50 @@ class _SeasonsState extends State<Seasons> {
 
   Widget _season(Map<String, dynamic> season) {
     final number = season['seasonNumber'] as int;
+    final open = _open.contains(number);
+    final episodes = _episodes?[number] ?? const [];
+    const corner = Radius.circular(18);
+    return SliverPadding(
+      key: ValueKey(number),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      sliver: DecoratedSliver(
+        decoration: const BoxDecoration(
+          color: surface,
+          borderRadius: BorderRadius.all(corner),
+        ),
+        sliver: SliverMainAxisGroup(
+          slivers: [
+            SliverToBoxAdapter(child: _header(season, number, open)),
+            if (open)
+              SliverList.builder(
+                itemCount: episodes.length,
+                itemBuilder: (context, i) => ClipRRect(
+                  borderRadius: i == episodes.length - 1
+                      ? const BorderRadius.vertical(bottom: corner)
+                      : BorderRadius.zero,
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: _episode(episodes[i]),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _header(Map<String, dynamic> season, int number, bool open) {
     final name = number == 0 ? 'Specials' : 'Season $number';
     final stats = season['statistics'] as Map? ?? const {};
     final files = stats['episodeFileCount'] as int? ?? 0;
     final aired = stats['episodeCount'] as int? ?? 0;
     final size = stats['sizeOnDisk'] as int? ?? 0;
     final monitored = season['monitored'] == true;
-    final open = _open.contains(number);
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      decoration: BoxDecoration(
-        color: surface,
-        borderRadius: BorderRadius.circular(18),
-      ),
-      clipBehavior: Clip.antiAlias,
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(18),
       child: Material(
-        color: Colors.transparent,
+        type: MaterialType.transparency,
         child: Column(
           children: [
             ListTile(
@@ -186,9 +221,6 @@ class _SeasonsState extends State<Seasons> {
                 padding: EdgeInsets.all(16),
                 child: CircularProgressIndicator(),
               ),
-            if (open)
-              for (final episode in _episodes?[number] ?? const [])
-                _episode(episode),
           ],
         ),
       ),

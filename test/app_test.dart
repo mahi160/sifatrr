@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -72,6 +72,7 @@ class FakeServers {
   var queue = <Map<String, dynamic>>[];
   String? release;
   int? apkSize;
+  var episodes = 1;
   var approved = false;
   var filmPlayed = true;
 
@@ -236,15 +237,16 @@ class FakeServers {
       'movie' => json(movies),
       'queue/details' => json(queue),
       'episode' => json([
-        {
-          'id': 31,
-          'seasonNumber': 1,
-          'episodeNumber': 1,
-          'title': 'First One',
-          'airDateUtc': '2026-01-01T00:00:00Z',
-          'hasFile': false,
-          'monitored': true,
-        },
+        for (var i = 1; i <= episodes; i++)
+          {
+            'id': 30 + i,
+            'seasonNumber': 1,
+            'episodeNumber': i,
+            'title': i == 1 ? 'First One' : 'Part $i',
+            'airDateUtc': '2026-01-01T00:00:00Z',
+            'hasFile': false,
+            'monitored': true,
+          },
       ]),
       'series/lookup' => json([
         {
@@ -276,6 +278,8 @@ class FakeServers {
 void main() {
   late FakeServers servers;
   late MemoryStore store;
+  // Stands in for Android reporting a network coming or going.
+  MockStreamHandlerEventSink? network;
 
   void configure([Map<String, String> extra = const {}]) {
     FlutterSecureStorage.setMockInitialValues({
@@ -295,6 +299,14 @@ void main() {
 
   /// A phone with a three-button navigation bar 48dp tall.
   Future<void> start(WidgetTester tester) async {
+    tester.binding.defaultBinaryMessenger.setMockStreamHandler(
+      const EventChannel('trakrr/network'),
+      MockStreamHandler.inline(
+        onListen: (_, events) {
+          network = events;
+        },
+      ),
+    );
     tester.view.devicePixelRatio = 3;
     tester.view.physicalSize = const Size(1200, 2600);
     tester.view.padding = const FakeViewPadding(bottom: 144);
@@ -987,5 +999,114 @@ void main() {
     expect(await files.read('data', 'new'), isNotNull);
     await files.clear('data');
     expect(await files.read('data', 'new'), isNull);
+  });
+
+  testWidgets('a change of network moves to the address that works', (
+    tester,
+  ) async {
+    configure({'sonarrAltUrl': 'tail:8989', 'radarrAltUrl': 'tail:7878'});
+    servers.down.add('tail');
+    await start(tester);
+    await tapText(tester, 'Owned Film');
+
+    // The phone leaves home.
+    servers.down
+      ..clear()
+      ..add('home');
+    network!.success(null);
+    await tester.pumpAndSettle();
+    // A change is never retried, so it must go to the right place first.
+    await tapText(tester, 'Search');
+
+    expect(servers.post.url.host, 'tail');
+    expect(find.text('Radarr is searching'), findsOneWidget);
+  });
+
+  testWidgets('a change of network reloads what had failed', (tester) async {
+    servers.down.add('home');
+    await start(tester);
+    expect(find.textContaining('Cannot reach'), findsWidgets);
+
+    servers.down.clear();
+    network!.success(null);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Cannot reach'), findsNothing);
+    expect(find.text('Owned Film'), findsOneWidget);
+  });
+
+  testWidgets('the Tailscale address is used when both answer', (tester) async {
+    configure({
+      'sonarrAltUrl': '100.64.0.1:8989',
+      'radarrAltUrl': '100.64.0.1:7878',
+    });
+    await start(tester);
+    await tapText(tester, 'Owned Film');
+    await tapText(tester, 'Search');
+
+    expect(servers.post.url.host, '100.64.0.1');
+    for (final request in servers.requests) {
+      if (request.url.host != 'home') continue;
+      expect(request.headers, isNot(contains('X-Api-Key')));
+    }
+  });
+
+  test('what counts as encrypted', () {
+    for (final url in [
+      'https://media.example',
+      'http://pc.tail1.ts.net:7878',
+      'http://100.64.0.1:7878',
+      'http://100.127.255.1',
+      'http://[fd7a:115c:a1e0::1]:8096',
+    ]) {
+      expect(isEncrypted(url), isTrue, reason: url);
+    }
+    for (final url in [
+      'http://192.168.1.10:7878',
+      'http://100.128.0.1',
+      'http://100.example.com',
+      'http://media.local',
+    ]) {
+      expect(isEncrypted(url), isFalse, reason: url);
+    }
+  });
+
+  testWidgets('a long season builds only the episodes in view', (tester) async {
+    servers.shows.add(myShow());
+    servers.episodes = 600;
+    await start(tester);
+    await tapText(tester, 'My Show');
+    final page = find
+        .descendant(
+          of: find.byType(DetailsScreen),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(
+      find.text('Season 1'),
+      200,
+      scrollable: page,
+    );
+    await tapText(tester, 'Season 1');
+
+    final rows = find.textContaining(
+      RegExp(r'^\d+\. (First One|Part)'),
+      skipOffstage: false,
+    );
+    expect(rows.evaluate().length, inExclusiveRange(0, 40));
+    // The last one is reachable, and the season is still open on the way back.
+    await tester.scrollUntilVisible(
+      find.text('600. Part 600'),
+      2000,
+      scrollable: page,
+      maxScrolls: 100,
+    );
+    expect(find.text('600. Part 600'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('1. First One'),
+      -2000,
+      scrollable: page,
+      maxScrolls: 100,
+    );
   });
 }

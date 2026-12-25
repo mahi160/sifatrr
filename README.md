@@ -35,8 +35,10 @@ The first launch walks through each service; every step can be skipped, and
 Settings changes them later. For each server:
 
 - address, e.g. `192.168.1.10:8989` (add the URL base if you use one)
-- optional Tailscale address; whichever answers first is used. API keys are only
-  sent to an address that answers like that server
+- optional Tailscale address. When both answer, the encrypted one (Tailscale or
+  HTTPS) is used. API keys are only sent to an address that answers like that
+  server. A plain home address is still unencrypted: to never send anything that
+  way, leave it empty and keep Tailscale on
 - API key (Sonarr/Radarr: Settings > General > Security)
 
 Jellyfin takes no key: sign in with a Quick Connect code, or with a password
