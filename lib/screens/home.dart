@@ -1,11 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../data.dart';
+import '../jellyfin.dart';
 import '../media.dart';
 import '../theme.dart';
 import '../updater.dart';
 import '../widgets.dart';
 import 'calendar.dart';
+import 'watching.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
@@ -14,12 +16,16 @@ class HomeScreen extends StatefulWidget {
     required this.now,
     required this.onOpen,
     required this.updater,
+    required this.active,
   });
 
   final Services services;
   final DateTime Function() now;
   final void Function(Media) onOpen;
   final Updater updater;
+
+  /// Whether this tab is the one showing.
+  final bool active;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -38,6 +44,7 @@ class _HomeScreenState extends State<HomeScreen> {
             resources: [
               ...widget.services.calendars,
               ...widget.services.libraries,
+              ...widget.services.watching,
             ],
             builder: _content,
           ),
@@ -55,6 +62,11 @@ class _HomeScreenState extends State<HomeScreen> {
     final recent = owned.toList()..sort((a, b) => b.added.compareTo(a.added));
     final missing = recent.where((m) => m.missing).take(20).toList();
     String? badge(Media m) => m.downloaded ? 'Downloaded' : null;
+    final services = widget.services;
+    bool ofKind(JellyItem i) =>
+        _kind == Kind.all || (_kind == Kind.movies) == i.isMovie;
+    final resume = [...?services.resume.data?.where(ofKind)];
+    final nextUp = [...?services.nextUp.data?.where(ofKind)];
 
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
@@ -67,6 +79,33 @@ class _HomeScreenState extends State<HomeScreen> {
           margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
         ),
         Errors(errors),
+        if (services.jellyfin.configured) ...[
+          NowPlaying(
+            services: services,
+            kind: _kind,
+            active: widget.active,
+            onOpen: widget.onOpen,
+          ),
+          WatchRail(
+            title: 'Continue watching',
+            count: resume.length,
+            card: (i) => WatchCard(
+              services: services,
+              item: resume[i],
+              onOpen: widget.onOpen,
+              progress: resume[i].progress,
+            ),
+          ),
+          WatchRail(
+            title: 'Next up',
+            count: nextUp.length,
+            card: (i) => WatchCard(
+              services: services,
+              item: nextUp[i],
+              onOpen: widget.onOpen,
+            ),
+          ),
+        ],
         SectionHeader(
           'Releases',
           subtitle: 'Next $releaseDays days',
@@ -97,9 +136,14 @@ class _HomeScreenState extends State<HomeScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               itemCount: releases.length,
               separatorBuilder: (_, _) => const SizedBox(width: 10),
-              itemBuilder: (context, i) => _ReleaseCard(
-                release: releases[i],
-                when: dayLabel(releases[i].day, widget.now()),
+              itemBuilder: (context, i) => WideCard(
+                image: releases[i].media.fanart,
+                title: releases[i].media.title,
+                detail: releases[i].detail,
+                chip: dayLabel(releases[i].day, widget.now()),
+                chipIcon: releases[i].downloaded
+                    ? Icons.done_all
+                    : Icons.event_outlined,
                 onTap: () => widget.onOpen(releases[i].media),
               ),
             ),
@@ -117,100 +161,6 @@ class _HomeScreenState extends State<HomeScreen> {
           PosterRail(items: missing, onOpen: widget.onOpen),
         ],
       ],
-    );
-  }
-}
-
-/// A wide still with the air day on it and the episode below.
-class _ReleaseCard extends StatelessWidget {
-  const _ReleaseCard({
-    required this.release,
-    required this.when,
-    required this.onTap,
-  });
-
-  final Release release;
-  final String when;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    const width = 230.0;
-    return SizedBox(
-      width: width,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              height: 130,
-              width: width,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  Artwork(
-                    url: release.media.fanart,
-                    title: release.media.title,
-                    width: width,
-                    size: 'w780',
-                    radius: 14,
-                  ),
-                  Positioned(
-                    left: 8,
-                    bottom: 8,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.72),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            release.downloaded
-                                ? Icons.done_all
-                                : Icons.event_outlined,
-                            size: 14,
-                            semanticLabel: release.downloaded
-                                ? 'Downloaded'
-                                : null,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            when,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              release.media.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-            ),
-            Text(
-              release.detail,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: muted, fontSize: 12),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

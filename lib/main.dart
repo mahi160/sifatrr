@@ -8,11 +8,13 @@ import 'package:path_provider/path_provider.dart';
 
 import 'data.dart';
 import 'images.dart';
+import 'jellyfin.dart';
 import 'media.dart';
 import 'screens/details.dart';
 import 'screens/discover.dart';
 import 'screens/home.dart';
 import 'screens/library.dart';
+import 'screens/onboarding.dart';
 import 'screens/search.dart';
 import 'screens/settings_screen.dart';
 import 'settings.dart';
@@ -32,7 +34,7 @@ Future<void> main() async {
   );
 }
 
-class SifatrrApp extends StatelessWidget {
+class SifatrrApp extends StatefulWidget {
   const SifatrrApp({
     super.key,
     required this.client,
@@ -47,23 +49,46 @@ class SifatrrApp extends StatelessWidget {
   final DateTime Function() now;
 
   @override
+  State<SifatrrApp> createState() => _SifatrrAppState();
+}
+
+class _SifatrrAppState extends State<SifatrrApp> {
+  // Above the navigator, so pushed pages see it too.
+  final _watched = ValueNotifier(WatchIndex.empty);
+
+  @override
+  void dispose() {
+    _watched.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Images(
-      store: store,
-      client: client,
-      child: MaterialApp(
-        title: 'Sifatrr',
-        theme: buildTheme(),
-        builder: (context, child) => AnnotatedRegion(
-          value: SystemUiOverlayStyle.light.copyWith(
-            statusBarColor: Colors.transparent,
-            systemNavigationBarColor: Colors.transparent,
-            systemNavigationBarIconBrightness: Brightness.light,
-            systemNavigationBarContrastEnforced: false,
+      store: widget.store,
+      client: widget.client,
+      child: Watched(
+        notifier: _watched,
+        child: MaterialApp(
+          title: 'Sifatrr',
+          theme: buildTheme(),
+          builder: (context, child) => AnnotatedRegion(
+            value: SystemUiOverlayStyle.light.copyWith(
+              statusBarColor: Colors.transparent,
+              systemNavigationBarColor: Colors.transparent,
+              systemNavigationBarIconBrightness: Brightness.light,
+              systemNavigationBarContrastEnforced: false,
+            ),
+            child: child!,
           ),
-          child: child!,
+          home: Shell(
+            client: widget.client,
+            store: widget.store,
+            version: widget.version,
+            now: widget.now,
+            watched: _watched,
+          ),
         ),
-        home: Shell(client: client, store: store, version: version, now: now),
       ),
     );
   }
@@ -78,12 +103,14 @@ class Shell extends StatefulWidget {
     required this.store,
     required this.version,
     required this.now,
+    required this.watched,
   });
 
   final http.Client client;
   final Store store;
   final String version;
   final DateTime Function() now;
+  final ValueNotifier<WatchIndex> watched;
 
   @override
   State<Shell> createState() => _ShellState();
@@ -123,7 +150,17 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _query.dispose();
     _searchFocus.dispose();
+    if (_services?.jellyfin.configured ?? false) {
+      _services!.watched.removeListener(_publishWatched);
+    }
     super.dispose();
+  }
+
+  void _publishWatched() {
+    final services = _services;
+    widget.watched.value = services != null && services.jellyfin.configured
+        ? services.watched.data ?? WatchIndex.empty
+        : WatchIndex.empty;
   }
 
   @override
@@ -135,16 +172,24 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   void _apply(Settings settings) {
     if (!mounted) return;
+    if (_services?.jellyfin.configured ?? false) {
+      _services!.watched.removeListener(_publishWatched);
+    }
     setState(() {
       _settings = settings;
       _services = Services(
         settings,
         widget.client,
         store: widget.store,
+        version: widget.version,
         now: widget.now,
       );
       _version++;
     });
+    _publishWatched();
+    if (_services!.jellyfin.configured) {
+      _services!.watched.addListener(_publishWatched);
+    }
   }
 
   Future<void> _saved(Settings settings) async {
@@ -200,19 +245,12 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     final key = ValueKey(_version);
     if (tab == _settingsTab) {
       return SettingsScreen(
+        key: key,
         settings: _settings!,
         client: widget.client,
         store: widget.store,
         updater: _updater,
         onSaved: _saved,
-      );
-    }
-    if (!services.configured) {
-      return Center(
-        child: FilledButton(
-          onPressed: () => _select(_settingsTab),
-          child: const Text('Connect Sonarr and Radarr'),
-        ),
       );
     }
     return switch (tab) {
@@ -236,6 +274,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         now: widget.now,
         onOpen: _open,
         updater: _updater,
+        active: _tab == 0,
       ),
     };
   }
@@ -245,6 +284,17 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     final services = _services;
     if (services == null) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    if (!services.configured) {
+      return OnboardingScreen(
+        settings: _settings!,
+        client: widget.client,
+        version: widget.version,
+        onDone: (settings) async {
+          await settings.save();
+          await _saved(settings);
+        },
+      );
     }
     return PopScope(
       canPop: _tab == 0,

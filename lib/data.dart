@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 
 import 'api.dart';
 import 'extras.dart';
+import 'jellyfin.dart';
 import 'media.dart';
 import 'resource.dart';
 import 'settings.dart';
@@ -71,7 +72,16 @@ class Services {
     http.Client client, {
     required this.store,
     this.now = DateTime.now,
-  }) : sonarr = ArrClient(
+    String version = '',
+  }) : jellyfin = Jellyfin(
+         urls: [s['jellyfinUrl'], s['jellyfinAltUrl']],
+         token: s['jellyfinToken'],
+         userId: s['jellyfinUserId'],
+         deviceId: s['deviceId'],
+         version: version,
+         client: client,
+       ),
+       sonarr = ArrClient(
          name: 'Sonarr',
          urls: [s['sonarrUrl'], s['sonarrAltUrl']],
          apiKey: s['sonarrKey'],
@@ -88,6 +98,7 @@ class Services {
   final ArrClient sonarr;
   final ArrClient radarr;
   final Tmdb tmdb;
+  final Jellyfin jellyfin;
   final Store store;
   final DateTime Function() now;
 
@@ -427,4 +438,93 @@ class Services {
   Future<List<Map<String, dynamic>>> profiles({required bool movies}) async =>
       (await arr(movies: movies).get('qualityprofile') as List)
           .cast<Map<String, dynamic>>();
+
+  // Watching, from Jellyfin.
+
+  Map<String, String> get _me => {'userId': jellyfin.userId};
+
+  late final watched = _track(
+    Resource<WatchIndex>(
+      store: store,
+      name: 'jellyfin-items',
+      maxAge: const Duration(minutes: 2),
+      fetch: () => jellyfin.getText('Items', {
+        ..._me,
+        'recursive': 'true',
+        'includeItemTypes': 'Movie,Series',
+        'fields': 'ProviderIds',
+        'enableImages': 'false',
+      }),
+      parse: WatchIndex.parse,
+    ),
+  );
+
+  Resource<List<JellyItem>> _playlist(
+    String name,
+    String path,
+    Map<String, String> query,
+  ) => _track(
+    Resource<List<JellyItem>>(
+      store: store,
+      name: name,
+      maxAge: const Duration(minutes: 1),
+      fetch: () => jellyfin.getText(path, {..._me, ...query, 'limit': '20'}),
+      parse: (json) => [
+        for (final raw in json['Items'] as List)
+          JellyItem(raw as Map<String, dynamic>),
+      ],
+    ),
+  );
+
+  late final resume = _playlist('jellyfin-resume', 'UserItems/Resume', {
+    'mediaTypes': 'Video',
+  });
+
+  // Part-watched episodes are already under Continue watching.
+  late final nextUp = _playlist('jellyfin-nextup', 'Shows/NextUp', {
+    'enableResumable': 'false',
+  });
+
+  List<Resource<Object?>> get watching => [
+    if (jellyfin.configured) ...[watched, resume, nextUp],
+  ];
+
+  /// The Sonarr or Radarr title behind something Jellyfin lists.
+  Media? mediaFor(JellyItem item) {
+    final index = watched.data;
+    // The index's copy has the provider ids; an episode goes by its show's.
+    final entry = index?.byId(item.isEpisode ? item.seriesId : item.id);
+    if (entry == null) return null;
+    final single = WatchIndex([entry]);
+    final movies = entry.isMovie;
+    for (final m in library(movies: movies).data ?? const <Media>[]) {
+      if (single.find(m) != null) return m;
+    }
+    return null;
+  }
+
+  /// Sessions playing something, for everyone this user may see.
+  Future<List<Playing>> nowPlaying() async => [
+    for (final session in await jellyfin.get('Sessions', {
+      'activeWithinSeconds': '960',
+    }) as List)
+      if (session['NowPlayingItem'] != null)
+        Playing(session as Map<String, dynamic>),
+  ];
+
+  /// A show's episodes in Jellyfin, by season and episode number.
+  Future<Map<(int, int), JellyItem>> watchedEpisodes(String seriesId) async {
+    final json = await jellyfin.get('Shows/$seriesId/Episodes', _me);
+    return {
+      for (final raw in json['Items'] as List)
+        if (raw['ParentIndexNumber'] != null && raw['IndexNumber'] != null)
+          (raw['ParentIndexNumber'] as int, raw['IndexNumber'] as int):
+              JellyItem(raw as Map<String, dynamic>),
+    };
+  }
+
+  Future<void> setPlayed(String itemId, bool played) async {
+    await jellyfin.setPlayed(itemId, played);
+    await Future.wait([for (final r in watching) r.load(force: true)]);
+  }
 }

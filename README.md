@@ -1,10 +1,13 @@
 # Sifatrr
 
-A small Android app for my own Sonarr and Radarr.
+A small Android app for my own Sonarr, Radarr and Jellyfin.
 
+- **Watching** (Jellyfin): now playing, continue watching and next up on Home;
+  watched marks on posters, seasons and episodes; mark watched or unwatched;
+  open a title in Jellyfin
 - **Home**: releases for the next 30 days, recently added, missing
 - **Discover**: trending, popular and recommended
-- **Library**: shows and movies, filtered by downloaded or missing
+- **Library**: shows and movies, filtered by downloaded, missing or unseen
 - **Search**: finds shows and movies together as you type, then add them
 - **Title page**: file details, live download progress, seasons and episodes,
   cast, where to watch, similar titles. Search for releases, change monitoring
@@ -24,11 +27,15 @@ To publish one: bump `version:` in `pubspec.yaml`, commit, run `./release.sh`.
 
 ## Setup (in the app)
 
-Open Settings and enter, for each server:
+The first launch walks through each service; every step can be skipped, and
+Settings changes them later. For each server:
 
 - address, e.g. `192.168.1.10:8989` (add the URL base if you use one)
 - optional Tailscale address; whichever answers first is used
 - API key (Sonarr/Radarr: Settings > General > Security)
+
+Jellyfin takes no key: sign in with a Quick Connect code, or with a password
+that is sent once and not stored.
 
 Movie lists in Discover come from Radarr and need nothing extra. Show lists,
 where to watch and similar titles need a free TMDB key from <https://www.themoviedb.org/settings/api>. IMDb

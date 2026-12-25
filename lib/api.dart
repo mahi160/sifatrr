@@ -26,6 +26,31 @@ String normalizeUrl(String input) {
   return url;
 }
 
+/// Asks every address at once and keeps the first that answers, so the same
+/// settings work at home and away.
+Future<String> firstAnswering(
+  List<String> urls,
+  Future<Object?> Function(String url) check,
+) {
+  final found = Completer<String>();
+  Object? firstError;
+  var failures = 0;
+  for (final url in urls) {
+    check(url).then(
+      (_) {
+        if (!found.isCompleted) found.complete(url);
+      },
+      onError: (Object e) {
+        firstError ??= e;
+        if (++failures == urls.length && !found.isCompleted) {
+          found.completeError(firstError!);
+        }
+      },
+    );
+  }
+  return found.future;
+}
+
 /// Client for the v3 API shared by Sonarr and Radarr.
 class ArrClient {
   ArrClient({
@@ -43,29 +68,15 @@ class ArrClient {
 
   bool get configured => urls.isNotEmpty && apiKey.isNotEmpty;
 
-  /// Asks every address at once and keeps the first that answers, so the
-  /// same settings work at home and away.
-  Future<String> _probe() {
-    final found = Completer<String>();
-    Object? firstError;
-    var failures = 0;
-    for (final url in urls) {
-      _send('GET', url, 'system/status', timeout: const Duration(seconds: 6))
-          .then(_decode)
-          .then(
-            (_) {
-              if (!found.isCompleted) found.complete(url);
-            },
-            onError: (Object e) {
-              firstError ??= e;
-              if (++failures == urls.length && !found.isCompleted) {
-                found.completeError(firstError!);
-              }
-            },
-          );
-    }
-    return found.future;
-  }
+  Future<String> _probe() => firstAnswering(
+    urls,
+    (url) => _send(
+      'GET',
+      url,
+      'system/status',
+      timeout: const Duration(seconds: 6),
+    ).then(_decode),
+  );
 
   Future<void> test() async {
     if (!configured) throw ApiException('Enter an address and API key.');

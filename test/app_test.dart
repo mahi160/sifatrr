@@ -36,7 +36,7 @@ class MemoryStore implements Store {
       files.removeWhere((key, _) => key.startsWith('$folder/'));
 }
 
-/// Fake Sonarr (port 8989), Radarr (port 7878) and TMDB.
+/// Fake Sonarr (port 8989), Radarr (port 7878), Jellyfin (8096) and TMDB.
 class FakeServers {
   final requests = <http.Request>[];
   final down = <String>{};
@@ -61,11 +61,69 @@ class FakeServers {
   final shows = <Map<String, dynamic>>[];
   var queue = <Map<String, dynamic>>[];
   String? release;
+  var approved = false;
+  var filmPlayed = true;
 
   http.Request get post => requests.singleWhere((r) => r.method == 'POST');
 
   http.Request only(String method) =>
       requests.singleWhere((r) => r.method == method);
+
+  http.Response _jellyfin(http.Request request) {
+    final session = {
+      'AccessToken': 'j-token',
+      'User': {'Id': 'u1', 'Name': 'sifat'},
+    };
+    final film = {
+      'Id': 'film',
+      'Name': 'Owned Film',
+      'Type': 'Movie',
+      'ProviderIds': {'Tmdb': '50'},
+      'UserData': {'Played': filmPlayed},
+    };
+    Map<String, Object> episode(String name, int number) => {
+      'Id': 'ep$number',
+      'Name': name,
+      'Type': 'Episode',
+      'SeriesId': 'show',
+      'SeriesName': 'Some Show',
+      'ParentIndexNumber': 1,
+      'IndexNumber': number,
+      'RunTimeTicks': 100,
+      'UserData': {'PlaybackPositionTicks': 40},
+    };
+    return switch (request.url.path) {
+      '/System/Info/Public' => json({'ProductName': 'Jellyfin Server'}),
+      '/QuickConnect/Enabled' => json(true),
+      '/QuickConnect/Initiate' => json({'Secret': 'shh', 'Code': '123456'}),
+      '/QuickConnect/Connect' => json({'Authenticated': approved}),
+      '/Users/AuthenticateWithQuickConnect' ||
+      '/Users/AuthenticateByName' => json(session),
+      '/Items' => json({
+        'Items': [film],
+      }),
+      '/UserItems/Resume' => json({
+        'Items': [episode('Half Done', 1)],
+      }),
+      '/Shows/NextUp' => json({
+        'Items': [episode('Up Next', 2)],
+      }),
+      '/Sessions' => json([
+        {'UserName': 'idle', 'DeviceName': 'Laptop'},
+        {
+          'UserName': 'sifat',
+          'DeviceName': 'TV',
+          'NowPlayingItem': episode('On Screen', 3),
+          'PlayState': {'PositionTicks': 50, 'IsPaused': false},
+        },
+      ]),
+      '/UserPlayedItems/film' => () {
+        filmPlayed = request.method == 'POST';
+        return json({'Played': filmPlayed});
+      }(),
+      _ => json(<Object>[], 404),
+    };
+  }
 
   late final client = MockClient((request) async {
     requests.add(request);
@@ -118,6 +176,7 @@ class FakeServers {
         ],
       });
     }
+    if (url.port == 8096) return _jellyfin(request);
     final path = url.path.replaceFirst('/api/v3/', '');
     final sonarr = url.port == 8989;
     if (request.method == 'POST' && path != 'command') {
@@ -252,12 +311,127 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('first launch asks to connect', (tester) async {
+  testWidgets('first launch walks through each service', (tester) async {
     FlutterSecureStorage.setMockInitialValues({});
     await start(tester);
+    expect(find.text('Welcome to Sifatrr'), findsOneWidget);
+    await tapText(tester, 'Get started');
 
-    expect(find.text('Connect Sonarr and Radarr'), findsOneWidget);
-    expect(servers.requests.where((r) => r.url.host == 'home'), isEmpty);
+    Future<void> enter(String label, String value) =>
+        tester.enterText(find.widgetWithText(TextField, label), value);
+
+    // A server that cannot be reached keeps you on its step.
+    await enter('Sonarr address', 'nowhere:8989');
+    await enter('Sonarr API key', 's-key');
+    servers.down.add('nowhere');
+    await tapText(tester, 'Connect');
+    expect(find.textContaining('Cannot reach Sonarr'), findsOneWidget);
+
+    await enter('Sonarr address', 'home:8989');
+    await tapText(tester, 'Connect');
+    expect(find.text('Connect Radarr'), findsOneWidget);
+    await tapText(tester, 'Skip');
+
+    await enter('Jellyfin address', 'home:8096');
+    await tester.tap(find.text('Sign in with Quick Connect'));
+    // A spinner runs while waiting, so the screen never settles.
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.text('123456'), findsOneWidget);
+    servers.approved = true;
+    await tester.pump(const Duration(seconds: 3));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    expect(find.text('Add TMDB'), findsOneWidget);
+    await tapText(tester, 'Skip');
+    expect(find.text('You are set'), findsOneWidget);
+    await tapText(tester, 'Open Sifatrr');
+
+    expect(find.text('Continue watching'), findsOneWidget);
+    const storage = FlutterSecureStorage();
+    expect(await storage.read(key: 'sonarrUrl'), 'home:8989');
+    expect(await storage.read(key: 'radarrUrl'), '');
+    expect(await storage.read(key: 'jellyfinToken'), 'j-token');
+  });
+
+  testWidgets('a password signs in to Jellyfin and is not kept', (
+    tester,
+  ) async {
+    await start(tester);
+    await open(tester, 'Settings');
+    final address = find.widgetWithText(TextField, 'Jellyfin address');
+    await tester.ensureVisible(address);
+    await tester.enterText(address, 'home:8096');
+    Future<void> press(String text) async {
+      await tester.ensureVisible(find.text(text));
+      await tapText(tester, text);
+    }
+
+    await press('Use a password instead');
+    await tester.enterText(find.widgetWithText(TextField, 'Username'), 'sifat');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Password'),
+      'hunter2',
+    );
+    await press('Sign in');
+
+    final sent = servers.requests.singleWhere(
+      (r) => r.url.path == '/Users/AuthenticateByName',
+    );
+    expect(jsonDecode(sent.body), {'Username': 'sifat', 'Pw': 'hunter2'});
+    final saved = await const FlutterSecureStorage().readAll();
+    expect(saved['jellyfinToken'], 'j-token');
+    expect(saved.values, isNot(contains('hunter2')));
+  });
+
+  const signedIn = {
+    'jellyfinUrl': 'home:8096',
+    'jellyfinToken': 'j-token',
+    'jellyfinUserId': 'u1',
+    'jellyfinUser': 'sifat',
+  };
+
+  testWidgets('home shows what is playing and what to watch', (tester) async {
+    configure(signedIn);
+    await start(tester);
+
+    expect(find.text('Now playing'), findsOneWidget);
+    expect(find.text('sifat on TV'), findsOneWidget);
+    expect(find.text('S1 • E3 - On Screen'), findsOneWidget);
+    expect(find.text('Continue watching'), findsOneWidget);
+    expect(find.text('S1 • E1 - Half Done'), findsOneWidget);
+    expect(find.text('Next up'), findsOneWidget);
+    // Idle sessions are not listed.
+    expect(find.textContaining('Laptop'), findsNothing);
+    expect(
+      servers.requests
+          .firstWhere((r) => r.url.path == '/Items')
+          .headers['Authorization'],
+      contains('Token="j-token"'),
+    );
+  });
+
+  testWidgets('watched titles are marked and can be unmarked', (tester) async {
+    configure(signedIn);
+    await start(tester);
+    await open(tester, 'Library');
+    expect(find.bySemanticsLabel(RegExp('Watched')), findsOneWidget);
+
+    await tapText(tester, 'Unseen');
+    expect(find.text('Owned Film'), findsNothing);
+    await tapText(tester, 'All');
+    await tester.tap(find.text('Owned Film'));
+    await tester.pumpAndSettle();
+    expect(find.text('Watched'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Mark as unwatched'));
+    await tester.pumpAndSettle();
+
+    expect(servers.only('DELETE').url.path, '/UserPlayedItems/film');
+    expect(find.text('Not watched'), findsOneWidget);
   });
 
   testWidgets('home shows releases by day and the library', (tester) async {

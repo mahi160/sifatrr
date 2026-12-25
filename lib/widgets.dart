@@ -2,10 +2,153 @@ import 'package:material_ui/material_ui.dart';
 
 import 'data.dart';
 import 'images.dart';
+import 'jellyfin.dart';
 import 'media.dart';
 import 'resource.dart';
 import 'theme.dart';
 import 'updater.dart';
+
+/// What has been watched, for every poster below it.
+class Watched extends InheritedNotifier<ValueNotifier<WatchIndex>> {
+  const Watched({super.key, required super.notifier, required super.child});
+
+  static WatchIndex of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<Watched>()?.notifier?.value ??
+      WatchIndex.empty;
+}
+
+/// A wide still with a label on it and two lines below.
+class WideCard extends StatelessWidget {
+  const WideCard({
+    super.key,
+    required this.image,
+    required this.title,
+    required this.detail,
+    required this.onTap,
+    this.chip,
+    this.chipIcon,
+    this.progress,
+  });
+
+  final String? image;
+  final String title;
+  final String detail;
+  final VoidCallback onTap;
+  final String? chip;
+  final IconData? chipIcon;
+  final double? progress;
+
+  /// Spoken in place of [chipIcon] when the icon itself carries meaning.
+  static const width = 230.0;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: width,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              height: 130,
+              width: width,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Artwork(
+                      url: image,
+                      title: title,
+                      width: width,
+                      size: 'w780',
+                      radius: 0,
+                    ),
+                    if (chip != null)
+                      Positioned(
+                        left: 8,
+                        right: 8,
+                        bottom: 10,
+                        child: Align(
+                          alignment: Alignment.bottomLeft,
+                          child: _Chip(chip!, chipIcon),
+                        ),
+                      ),
+                    if (progress != null)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: LinearProgressIndicator(
+                          value: progress,
+                          minHeight: 4,
+                          backgroundColor: Colors.black54,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+            ),
+            Text(
+              detail,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: muted, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Chip extends StatelessWidget {
+  const _Chip(this.text, this.icon);
+
+  final String text;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(
+              icon,
+              size: 14,
+              semanticLabel: icon == Icons.done_all ? 'Downloaded' : null,
+            ),
+            const SizedBox(width: 6),
+          ],
+          Flexible(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 /// Shows the saved copy of [resources] at once, refreshes what is stale and
 /// reloads all on pull. [builder] must return something scrollable.
@@ -448,6 +591,25 @@ class Artwork extends StatelessWidget {
   }
 }
 
+/// Marks a poster as watched.
+class _SeenMark extends StatelessWidget {
+  const _SeenMark();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 24,
+      height: 24,
+      decoration: const BoxDecoration(
+        color: accent,
+        shape: BoxShape.circle,
+        boxShadow: [BoxShadow(color: Colors.black45, blurRadius: 6)],
+      ),
+      child: const Icon(Icons.visibility, size: 14, semanticLabel: 'Watched'),
+    );
+  }
+}
+
 /// The white double-check that marks a poster.
 class CheckBadge extends StatelessWidget {
   const CheckBadge(this.label, {super.key});
@@ -495,6 +657,7 @@ class PosterCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final seen = Watched.of(context).find(media);
     return SizedBox(
       width: width,
       child: Semantics(
@@ -518,6 +681,19 @@ class PosterCard extends StatelessWidget {
                       title: media.title,
                       width: width,
                     ),
+                    if (seen?.played ?? false)
+                      const Positioned(top: 6, right: 6, child: _SeenMark())
+                    else if ((seen?.progress ?? 0) > 0 && media.isMovie)
+                      Positioned(
+                        left: 8,
+                        right: 8,
+                        bottom: 12,
+                        child: LinearProgressIndicator(
+                          value: seen!.progress,
+                          minHeight: 4,
+                          backgroundColor: Colors.black54,
+                        ),
+                      ),
                     if (badge != null)
                       Positioned(
                         bottom: -9,

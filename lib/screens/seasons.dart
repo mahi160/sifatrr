@@ -1,16 +1,25 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../data.dart';
+import '../jellyfin.dart';
 import '../media.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
 /// A show's seasons; open one to see and manage its episodes.
 class Seasons extends StatefulWidget {
-  const Seasons({super.key, required this.media, required this.services});
+  const Seasons({
+    super.key,
+    required this.media,
+    required this.services,
+    this.jellyfinId,
+  });
 
   final Media media;
   final Services services;
+
+  /// The show's id on Jellyfin, when it is there.
+  final String? jellyfinId;
 
   @override
   State<Seasons> createState() => _SeasonsState();
@@ -19,6 +28,7 @@ class Seasons extends StatefulWidget {
 class _SeasonsState extends State<Seasons> {
   List<Map<String, dynamic>>? _episodes;
   String? _error;
+  Map<(int, int), JellyItem> _watched = const {};
   final _open = <int>{};
 
   Services get services => widget.services;
@@ -27,6 +37,24 @@ class _SeasonsState extends State<Seasons> {
   void initState() {
     super.initState();
     _load();
+    _loadWatched();
+  }
+
+  @override
+  void didUpdateWidget(Seasons old) {
+    super.didUpdateWidget(old);
+    if (old.jellyfinId != widget.jellyfinId) _loadWatched();
+  }
+
+  Future<void> _loadWatched() async {
+    final id = widget.jellyfinId;
+    if (id == null) return;
+    try {
+      final watched = await services.watchedEpisodes(id);
+      if (mounted) setState(() => _watched = watched);
+    } catch (_) {
+      // Episodes still show, without watched marks.
+    }
   }
 
   Future<void> _load() async {
@@ -74,6 +102,10 @@ class _SeasonsState extends State<Seasons> {
     );
   }
 
+  int _seenIn(int season) => _watched.entries
+      .where((e) => e.key.$1 == season && e.value.played)
+      .length;
+
   Widget _season(Map<String, dynamic> season) {
     final number = season['seasonNumber'] as int;
     final name = number == 0 ? 'Specials' : 'Season $number';
@@ -111,6 +143,8 @@ class _SeasonsState extends State<Seasons> {
               subtitle: Text(
                 [
                   '$files of $aired episodes',
+                  if (_seenIn(number) case final seen when seen > 0)
+                    '$seen watched',
                   if (size > 0) formatSize(size),
                 ].join(' • '),
                 style: const TextStyle(color: muted, fontSize: 12),
@@ -187,17 +221,41 @@ class _SeasonsState extends State<Seasons> {
       state = 'Missing';
     }
     final title = '${episode['episodeNumber']}. ${episode['title'] ?? ''}';
+    final seen =
+        _watched[(
+          episode['seasonNumber'] as int,
+          episode['episodeNumber'] as int,
+        )];
     return ListTile(
       dense: true,
       contentPadding: const EdgeInsets.only(left: 16, right: 4),
       title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(
-        state,
+        [
+          state,
+          if (seen != null && !seen.played && seen.progress > 0)
+            '${(seen.progress * 100).round()}% watched',
+        ].join(' • '),
         style: TextStyle(color: state == 'Missing' ? accent : muted),
       ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (seen != null)
+            IconButton(
+              tooltip: seen.played
+                  ? 'Mark $title unwatched'
+                  : 'Mark $title watched',
+              iconSize: 20,
+              icon: Icon(
+                seen.played ? Icons.visibility : Icons.visibility_outlined,
+                color: seen.played ? accent : muted,
+              ),
+              onPressed: () => _run(() async {
+                await services.setPlayed(seen.id, !seen.played);
+                await _loadWatched();
+              }),
+            ),
           IconButton(
             tooltip: 'Search $title',
             iconSize: 20,

@@ -1,10 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../data.dart';
+import '../jellyfin.dart';
 import '../media.dart';
 import '../widgets.dart';
 
-enum _Show { everything, downloaded, missing }
+enum _Show { everything, downloaded, missing, unwatched }
 
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({
@@ -26,7 +27,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   bool _byName = false;
   String _filter = '';
 
-  List<Media> _visible(List<Media> all) {
+  List<Media> _visible(List<Media> all, WatchIndex watched) {
     final shown = [
       for (final m in all)
         if (_kind.includes(m) &&
@@ -35,6 +36,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               _Show.everything => true,
               _Show.downloaded => m.downloaded,
               _Show.missing => m.missing,
+              _Show.unwatched => !(watched.find(m)?.played ?? true),
             })
           m,
     ];
@@ -48,10 +50,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    const labels = {
+    final jellyfin = widget.services.jellyfin.configured;
+    final labels = {
       _Show.everything: 'All',
       _Show.downloaded: 'Downloaded',
       _Show.missing: 'Missing',
+      if (jellyfin) _Show.unwatched: 'Unseen',
     };
     return Column(
       children: [
@@ -74,21 +78,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
             onChanged: (v) => setState(() => _filter = v.trim().toLowerCase()),
           ),
         ),
-        Container(
-          alignment: Alignment.centerLeft,
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 for (final MapEntry(:key, :value) in labels.entries)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: Pill(
-                      label: value,
-                      selected: _show == key,
-                      onTap: () => setState(() => _show = key),
-                    ),
+                  Pill(
+                    label: value,
+                    selected: _show == key,
+                    onTap: () => setState(() => _show = key),
                   ),
               ],
             ),
@@ -96,13 +98,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ),
         Expanded(
           child: Synced(
-            resources: widget.services.libraries,
+            resources: [
+              ...widget.services.libraries,
+              if (jellyfin) widget.services.watched,
+            ],
             builder: (context, errors) => Column(
               children: [
                 Errors(errors),
                 Expanded(
                   child: PosterGrid(
-                    items: _visible(widget.services.owned),
+                    items: _visible(
+                      widget.services.owned,
+                      widget.services.watched.data ?? WatchIndex.empty,
+                    ),
                     onOpen: widget.onOpen,
                     badge: (m) => m.downloaded ? 'Downloaded' : null,
                   ),

@@ -5,12 +5,14 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../data.dart';
 import '../extras.dart';
+import '../jellyfin.dart';
 import '../media.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'add_sheet.dart';
 import 'downloads.dart';
 import 'seasons.dart';
+import 'watching.dart';
 
 /// Everything about one title, and what can be done with it.
 class DetailsScreen extends StatefulWidget {
@@ -50,6 +52,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
   void initState() {
     super.initState();
     _library.load();
+    if (services.jellyfin.configured) services.watched.load();
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadExtras());
   }
 
@@ -183,6 +186,90 @@ class _DetailsScreenState extends State<DetailsScreen> {
     await _run(() => services.setProfile(title, chosen), 'Quality changed');
   }
 
+  JellyItem? get _onJellyfin => services.watched.data?.find(media);
+
+  Future<void> _mark(JellyItem item, bool played) async {
+    // Unmarking a whole show throws away its watch history.
+    if (!item.isMovie) {
+      final sure = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          backgroundColor: surface,
+          title: Text(
+            'Mark every episode ${played ? 'watched' : 'unwatched'}?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Mark'),
+            ),
+          ],
+        ),
+      );
+      if (sure != true || !mounted) return;
+    }
+    await _run(
+      () => services.setPlayed(item.id, played),
+      played ? 'Marked watched' : 'Marked unwatched',
+    );
+  }
+
+  Widget _jellyfin(JellyItem item) {
+    final state = item.played
+        ? 'Watched'
+        : !item.isMovie && item.unplayed > 0
+        ? '${item.unplayed} unwatched'
+        : item.progress > 0
+        ? '${(item.progress * 100).round()}% watched'
+        : 'Not watched';
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: surface,
+        borderRadius: BorderRadius.circular(36),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            item.played ? Icons.visibility : Icons.visibility_outlined,
+            color: item.played ? accent : muted,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  state,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const Text(
+                  'On Jellyfin',
+                  style: TextStyle(color: muted, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: item.played ? 'Mark as unwatched' : 'Mark as watched',
+            icon: Icon(item.played ? Icons.remove_done : Icons.done_all),
+            onPressed: _busy ? null : () => _mark(item, !item.played),
+          ),
+          FilledButton.tonalIcon(
+            onPressed: () => openInJellyfin(services, item.id),
+            icon: const Icon(Icons.play_arrow_rounded),
+            label: const Text('Play'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _open(Media other) async {
     setState(() => _opening = true);
     await widget.onOpen(other);
@@ -195,7 +282,10 @@ class _DetailsScreenState extends State<DetailsScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       body: ListenableBuilder(
-        listenable: _library,
+        listenable: Listenable.merge([
+          _library,
+          if (services.jellyfin.configured) services.watched,
+        ]),
         builder: (context, _) => Stack(
           children: [
             if (media.poster != null) _Backdrop(url: media.poster!),
@@ -286,6 +376,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
         ),
         const SizedBox(height: 18),
         Padding(padding: side, child: _actions(media)),
+        if (_onJellyfin case final item?) _jellyfin(item),
         if (media.inLibrary)
           Downloads(
             media: media,
@@ -321,7 +412,11 @@ class _DetailsScreenState extends State<DetailsScreen> {
           ),
         ],
         if (!media.isMovie && media.inLibrary)
-          Seasons(media: media, services: services),
+          Seasons(
+            media: media,
+            services: services,
+            jellyfinId: _onJellyfin?.id,
+          ),
         if (cast.isNotEmpty) ...[const SectionHeader('Cast'), _CastRail(cast)],
         if (extras != null) ...[
           SectionHeader(
