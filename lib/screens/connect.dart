@@ -131,7 +131,7 @@ class _JellyfinSignInState extends State<JellyfinSignIn> {
       ],
       token: '',
       userId: '',
-      deviceId: id.isEmpty ? 'sifatrr' : id,
+      deviceId: id.isEmpty ? 'trakrr' : id,
       version: widget.version,
       client: widget.client,
     );

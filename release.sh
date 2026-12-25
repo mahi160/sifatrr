@@ -16,8 +16,8 @@ flutter analyze
 flutter test
 flutter build apk --release --split-per-abi
 
-apk=build/sifatrr-$version.apk
+apk=build/trakrr-$version.apk
 cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$apk"
 git push
 gh release create "v$version" "$apk" --target "$(git rev-parse HEAD)" \
-  --title "v$version" --notes "${1:-Sifatrr $version}"
+  --title "v$version" --notes "${1:-Trakrr $version}"

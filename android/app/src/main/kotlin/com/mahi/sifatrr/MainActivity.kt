@@ -10,7 +10,7 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "sifatrr/update")
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "trakrr/update")
             .setMethodCallHandler { call, result ->
                 if (call.method != "install") return@setMethodCallHandler result.notImplemented()
                 // Android's installer asks the user to confirm.

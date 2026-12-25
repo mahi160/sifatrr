@@ -1,4 +1,4 @@
-# Sifatrr
+# Trakrr
 
 A small Android app for my own Sonarr, Radarr and Jellyfin.
 
@@ -19,9 +19,12 @@ downloaded once.
 
 ## Install and update
 
-Get the APK from the [latest release](https://github.com/mahi160/sifatrr/releases/latest).
+Get the APK from the [latest release](https://github.com/mahi160/trakrr/releases/latest).
 The app then offers new releases itself; Android asks you to allow installs
-from Sifatrr the first time.
+from Trakrr the first time.
+
+The Android id is still `com.mahi.sifatrr` (the first name), so that older
+installs update in place.
 
 To publish one: bump `version:` in `pubspec.yaml`, commit, run `./release.sh`.
 

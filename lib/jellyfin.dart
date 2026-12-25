@@ -34,7 +34,7 @@ class Jellyfin {
 
   Map<String, String> get _headers => {
     'Authorization':
-        'MediaBrowser Client="Sifatrr", Device="Phone", '
+        'MediaBrowser Client="Trakrr", Device="Phone", '
         'DeviceId="$deviceId", Version="$version"'
         '${token.isEmpty ? '' : ', Token="$token"'}',
   };

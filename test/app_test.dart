@@ -6,10 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:sifatrr/main.dart';
-import 'package:sifatrr/screens/details.dart';
-import 'package:sifatrr/store.dart';
-import 'package:sifatrr/updater.dart';
+import 'package:trakrr/main.dart';
+import 'package:trakrr/screens/details.dart';
+import 'package:trakrr/store.dart';
+import 'package:trakrr/updater.dart';
 
 http.Response json(Object body, [int status = 200]) =>
     http.Response(jsonEncode(body), status);
@@ -282,7 +282,7 @@ void main() {
     tester.view.viewPadding = const FakeViewPadding(bottom: 144);
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      SifatrrApp(
+      TrakrrApp(
         key: UniqueKey(),
         client: servers.client,
         store: store,
@@ -314,7 +314,7 @@ void main() {
   testWidgets('first launch walks through each service', (tester) async {
     FlutterSecureStorage.setMockInitialValues({});
     await start(tester);
-    expect(find.text('Welcome to Sifatrr'), findsOneWidget);
+    expect(find.text('Welcome to Trakrr'), findsOneWidget);
     await tapText(tester, 'Get started');
 
     Future<void> enter(String label, String value) =>
@@ -348,7 +348,7 @@ void main() {
     expect(find.text('Add TMDB'), findsOneWidget);
     await tapText(tester, 'Skip');
     expect(find.text('You are set'), findsOneWidget);
-    await tapText(tester, 'Open Sifatrr');
+    await tapText(tester, 'Open Trakrr');
 
     expect(find.text('Continue watching'), findsOneWidget);
     const storage = FlutterSecureStorage();
@@ -728,10 +728,7 @@ void main() {
     // Tapped again, as after allowing installs in Android's settings.
     await update();
 
-    expect(installs, [
-      'updates/sifatrr-1.2.0.apk',
-      'updates/sifatrr-1.2.0.apk',
-    ]);
+    expect(installs, ['updates/trakrr-1.2.0.apk', 'updates/trakrr-1.2.0.apk']);
     expect(
       servers.requests.where((r) => r.url.host == 'github.test'),
       hasLength(1),

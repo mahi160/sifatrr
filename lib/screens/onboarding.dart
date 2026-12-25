@@ -250,7 +250,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       Center(child: Image.asset('assets/icon.png', width: 112, height: 112)),
       const SizedBox(height: 20),
       ..._heading(
-        'Welcome to Sifatrr',
+        'Welcome to Trakrr',
         'Your Sonarr, Radarr and Jellyfin in one place.',
       ),
       const _Feature(
@@ -395,7 +395,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         _connected(_Step.jellyfin) ? primary('Continue', _next) : skip,
       ],
       _Step.tmdb => [primary('Continue', _busy ? null : _testTmdb), skip],
-      _Step.done => [primary('Open Sifatrr', _ready ? _finish : null)],
+      _Step.done => [primary('Open Trakrr', _ready ? _finish : null)],
     };
   }
 }

@@ -36,7 +36,7 @@ class Settings {
     if (values['deviceId']!.isEmpty) {
       final random = Random.secure();
       final id = List.generate(16, (_) => random.nextInt(16).toRadixString(16));
-      values['deviceId'] = 'sifatrr-${id.join()}';
+      values['deviceId'] = 'trakrr-${id.join()}';
       await _storage.write(key: 'deviceId', value: values['deviceId']);
     }
     return Settings(values);

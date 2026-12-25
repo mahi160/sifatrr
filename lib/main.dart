@@ -29,13 +29,11 @@ Future<void> main() async {
   final info = await PackageInfo.fromPlatform();
   unawaited(store.trim('images', 200 << 20));
   unawaited(store.trim('data', 30 << 20));
-  runApp(
-    SifatrrApp(client: http.Client(), store: store, version: info.version),
-  );
+  runApp(TrakrrApp(client: http.Client(), store: store, version: info.version));
 }
 
-class SifatrrApp extends StatefulWidget {
-  const SifatrrApp({
+class TrakrrApp extends StatefulWidget {
+  const TrakrrApp({
     super.key,
     required this.client,
     required this.store,
@@ -49,10 +47,10 @@ class SifatrrApp extends StatefulWidget {
   final DateTime Function() now;
 
   @override
-  State<SifatrrApp> createState() => _SifatrrAppState();
+  State<TrakrrApp> createState() => _TrakrrAppState();
 }
 
-class _SifatrrAppState extends State<SifatrrApp> {
+class _TrakrrAppState extends State<TrakrrApp> {
   // Above the navigator, so pushed pages see it too.
   final _watched = ValueNotifier(WatchIndex.empty);
 
@@ -70,7 +68,7 @@ class _SifatrrAppState extends State<SifatrrApp> {
       child: Watched(
         notifier: _watched,
         child: MaterialApp(
-          title: 'Sifatrr',
+          title: 'Trakrr',
           theme: buildTheme(),
           builder: (context, child) => AnnotatedRegion(
             value: SystemUiOverlayStyle.light.copyWith(

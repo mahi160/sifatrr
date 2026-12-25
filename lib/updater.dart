@@ -8,7 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'store.dart';
 
-const _repo = 'mahi160/sifatrr';
+const _repo = 'mahi160/trakrr';
 
 /// True when [a] is a later `major.minor.patch` than [b].
 bool isNewer(String a, String b) {
@@ -28,7 +28,7 @@ bool isNewer(String a, String b) {
 class Updater extends ChangeNotifier {
   Updater({required this.client, required this.store, required this.version});
 
-  static const channel = MethodChannel('sifatrr/update');
+  static const channel = MethodChannel('trakrr/update');
 
   final http.Client client;
   final Store store;
@@ -87,7 +87,7 @@ class Updater extends ChangeNotifier {
     error = null;
     notifyListeners();
     try {
-      final key = 'sifatrr-$available.apk';
+      final key = 'trakrr-$available.apk';
       // Kept from an earlier try, e.g. before installs were allowed.
       if (await store.read('updates', key) == null) {
         await _download(url, key);
