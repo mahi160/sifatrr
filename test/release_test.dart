@@ -37,6 +37,7 @@ case "$1 $2" in
   *) exit 99 ;;
 esac
 ''',
+  'java': '',
   'flutter': r'''
 echo "flutter $*" >>"$T/log"
 if [[ $1 == build ]]; then
@@ -123,6 +124,25 @@ void main() {
     expect(log(), isNot(contains('flutter')));
     expect(log(), isNot(contains('git push')));
     expect(log(), isNot(contains('gh release create')));
+  });
+
+  test('a build is signed and publishes nothing', () async {
+    // Even for a version that is already out.
+    released('v1.2.0', 5);
+
+    final result = await release(['--build']);
+
+    expect(result.stderr, isEmpty);
+    expect(result.stdout, contains('Nothing was published.'));
+    expect(log(), contains('flutter build apk'));
+    expect(log(), isNot(contains('git push')));
+    expect(log(), isNot(contains('gh ')));
+  });
+
+  test('a signature that cannot be checked is not called wrong', () async {
+    executable('sdk/build-tools/37/apksigner', 'exit 1');
+
+    await refused('could not check');
   });
 
   test('a malformed version is refused', () async {

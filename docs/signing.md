@@ -6,8 +6,29 @@ machine, `~/.android/debug.keystore`. Lose it and installed apps can never be
 updated: the only way forward is uninstalling, which erases settings, the
 sign-in and titles waiting to be added.
 
-Never commit the keystore, send it to CI, or change `applicationId`
-(`com.mahi.sifatrr`) or the signing config without a planned migration.
+Never commit the keystore, or change `applicationId` (`com.mahi.sifatrr`) or the
+signing config without a planned migration.
+
+## Releasing from GitHub
+
+`.github/workflows/release.yml` holds the one copy of the key outside the
+owner's hands, as a secret. The debug password is public, so whoever gets the
+file can sign an update: keep the protections below. A secret cannot be read
+back, so it is not a backup.
+
+Set up once, in the repository's Settings, Environments:
+
+1. Create `release`.
+2. Add yourself under "Required reviewers".
+3. Under "Deployment branches and tags", allow only `main`.
+4. Add the key to that environment, from the build machine:
+
+```sh
+base64 -w0 ~/.android/debug.keystore | gh secret set DEBUG_KEYSTORE --env release
+```
+
+Do 1 to 3 before 4. Then run Actions, release, "Run workflow" with "Publish"
+off: it builds and checks the signature only.
 
 ## Backup
 

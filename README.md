@@ -57,9 +57,12 @@ Only the arm64 APK is published, as `trakrr-x.y.z.apk`, and the app takes only
 that file. Drafts and pre-releases are never offered.
 
 To publish one: bump `version:` in `pubspec.yaml` (both parts of `x.y.z+build`),
-commit, run `./release.sh`. It refuses to publish an APK signed with another key;
-see [docs/signing.md](docs/signing.md) before moving to another machine.
-`./release.sh --check` runs the checks without building or publishing.
+commit and push to `main`, then run the `release` workflow in GitHub's Actions
+tab with "Publish" on. It runs `./release.sh`, which also works on the owner's
+machine and refuses to publish an APK signed with another key. See
+[docs/signing.md](docs/signing.md) for the one-time setup and the key's backup.
+`./release.sh --check` checks the version without building, `--build` builds and
+checks the signature; neither publishes.
 
 If a run fails before "Publishing failed", nothing was published: fix and rerun.
 After that message, look at the release page, delete a draft or release left for

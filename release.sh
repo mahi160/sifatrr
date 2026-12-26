@@ -3,6 +3,8 @@
 # pick up. Bump `version:` in pubspec.yaml first, both parts of x.y.z+build.
 # Release notes: ./release.sh "text"
 # Only check whether a release could be made: ./release.sh --check
+# Only build and check the signature: ./release.sh --build
+# The release workflow on GitHub runs this same script.
 #
 # Only stable releases: the app does not offer drafts or pre-releases.
 # If a run fails, nothing is published unless it says otherwise: fix and rerun.
@@ -19,6 +21,7 @@ die() { echo "$*" >&2; exit 1; }
 
 apksigner=$(ls "${ANDROID_HOME:?set ANDROID_HOME}"/build-tools/*/apksigner 2>/dev/null |
   sort -V | tail -1) || die "No apksigner under $ANDROID_HOME/build-tools."
+command -v java >/dev/null || die "java is not on PATH: apksigner needs it."
 n='(0|[1-9][0-9]*)'
 line=$(grep -E "^version: $n\.$n\.$n\+[1-9][0-9]*$" pubspec.yaml) ||
   die "pubspec.yaml needs: version: x.y.z+build"
@@ -27,6 +30,26 @@ build=${version#*+}
 version=${version%+*}
 tag=v$version
 asset=trakrr-$version.apk # The name the app looks for.
+apk=build/$asset
+
+build_signed() {
+  flutter analyze
+  flutter test
+  flutter build apk --release --split-per-abi
+  cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$apk"
+  # A new machine or a deleted keystore would silently sign with another key.
+  local certs
+  certs=$("$apksigner" verify --print-certs "$apk") ||
+    die "apksigner could not check $apk."
+  grep -q "SHA-256 digest: $certificate" <<<"$certs" ||
+    die "Not signed with the release key: installed apps would reject this APK."
+}
+
+if [[ ${1:-} == --build ]]; then
+  build_signed
+  echo "$apk is signed with the release key. Nothing was published."
+  exit
+fi
 [[ -z $(git status --porcelain) ]] || die "Commit your changes first."
 head=$(git rev-parse HEAD)
 
@@ -59,15 +82,7 @@ if [[ ${1:-} == --check ]]; then
   exit
 fi
 
-flutter analyze
-flutter test
-flutter build apk --release --split-per-abi
-
-apk=build/$asset
-cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$apk"
-# A new machine or a deleted keystore would silently sign with another key.
-"$apksigner" verify --print-certs "$apk" | grep -q "SHA-256 digest: $certificate" ||
-  die "Not signed with the release key: installed apps would reject this APK."
+build_signed
 
 git push || die "Push failed: nothing was published."
 gh release create "$tag" "$apk" --target "$head" \
