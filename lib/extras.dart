@@ -71,21 +71,7 @@ class Extras {
             in (json['recommendations']?['results'] as List? ?? const []).take(
               20,
             ))
-          Media(
-            {
-              'tmdbId': item['id'],
-              'title': item['title'] ?? item['name'],
-              'year': int.tryParse(
-                '${item['release_date'] ?? item['first_air_date']}'
-                    .split('-')
-                    .first,
-              ),
-              if (item['poster_path'] != null)
-                'remotePoster': _tmdbImage(item['poster_path'], 'w342'),
-            },
-            isMovie: isMovie,
-            partial: true,
-          ),
+          Media.fromTmdb(item as Map<String, dynamic>, isMovie: isMovie),
       ],
     );
   }

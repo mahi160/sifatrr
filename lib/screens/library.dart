@@ -31,9 +31,21 @@ class _LibraryScreenState extends State<LibraryScreen> {
   _Show _show = _Show.everything;
   _Sort _sort = _Sort.added;
   String _filter = '';
+  final _text = TextEditingController();
 
-  List<Media> _visible(List<Media> all, WatchIndex watched) {
-    final shown = [
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  List<Media> _visible(WatchIndex watched) {
+    final all = switch (_sort) {
+      _Sort.added => widget.services.newest,
+      _Sort.name => widget.services.byName,
+      _Sort.size => widget.services.biggest,
+    };
+    return [
       for (final m in all)
         if (_kind.includes(m) &&
             m.sortName.contains(_filter) &&
@@ -45,12 +57,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
             })
           m,
     ];
-    shown.sort(switch (_sort) {
-      _Sort.added => (a, b) => b.added.compareTo(a.added),
-      _Sort.name => (a, b) => a.sortName.compareTo(b.sortName),
-      _Sort.size => (a, b) => b.sizeOnDisk.compareTo(a.sizeOnDisk),
-    });
-    return shown;
   }
 
   @override
@@ -83,29 +89,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
           child: TextField(
+            controller: _text,
             decoration: const InputDecoration(
               hintText: 'Filter your library',
               prefixIcon: Icon(Icons.filter_list),
             ),
             onChanged: (v) => setState(() => _filter = v.trim().toLowerCase()),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final MapEntry(:key, :value) in labels.entries)
-                  Pill(
-                    label: value,
-                    selected: _show == key,
-                    onTap: () => setState(() => _show = key),
-                  ),
-              ],
-            ),
           ),
         ),
         Expanded(
@@ -114,24 +103,89 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ...widget.services.libraries,
               if (jellyfin) widget.services.watched,
             ],
-            builder: (context, errors) => Column(
-              children: [
-                Errors(errors),
-                Expanded(
-                  child: PosterGrid(
-                    items: _visible(
-                      widget.services.owned,
-                      widget.services.watchIndex,
+            builder: (context, errors) {
+              final items = _visible(widget.services.watchIndex);
+              return PosterGrid(
+                items: items,
+                onOpen: widget.onOpen,
+                // The filters scroll too: large text leaves them little room.
+                header: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Errors(errors),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final MapEntry(:key, :value) in labels.entries)
+                            Pill(
+                              label: value,
+                              selected: _show == key,
+                              onTap: () => setState(() => _show = key),
+                            ),
+                        ],
+                      ),
                     ),
-                    onOpen: widget.onOpen,
-                    header: _tools(context),
-                  ),
+                    _tools(context),
+                    if (items.isEmpty) ?_empty(),
+                  ],
                 ),
-              ],
-            ),
+              );
+            },
           ),
         ),
       ],
+    );
+  }
+
+  /// Why no titles show and what to do about it; null while still loading.
+  Widget? _empty() {
+    final services = widget.services;
+    final unset = switch (_kind) {
+      Kind.movies when !services.radarr.configured => 'Radarr to see films',
+      Kind.shows when !services.sonarr.configured => 'Sonarr to see shows',
+      _ when services.libraries.isEmpty =>
+        'Sonarr or Radarr to see your library',
+      _ => null,
+    };
+    if (unset != null) return Message('Set up $unset in Settings.');
+    final needed = [
+      if (_kind != Kind.shows && services.radarr.configured)
+        services.library(movies: true),
+      if (_kind != Kind.movies && services.sonarr.configured)
+        services.library(movies: false),
+    ];
+    if (needed.any((r) => r.data == null && r.error != null)) {
+      return const Message(
+        'Your library could not be loaded. Pull down to try again.',
+      );
+    }
+    if (needed.any((r) => r.data == null)) return null;
+    if (!services.owned.any(_kind.includes)) {
+      return const Message(
+        'Nothing in your library yet. Add titles from Search.',
+      );
+    }
+    if (_show == _Show.unwatched && services.watched.data == null) {
+      return const Message(
+        'What is watched is not known yet. Pull down to refresh.',
+      );
+    }
+    return Message(
+      'Nothing matches these filters.',
+      action: FilledButton(
+        onPressed: () {
+          _text.clear();
+          setState(() {
+            _filter = '';
+            _kind = Kind.all;
+            _show = _Show.everything;
+          });
+        },
+        child: const Text('Clear filters'),
+      ),
     );
   }
 

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../data.dart';
@@ -33,6 +35,10 @@ class _SeasonsState extends State<Seasons> {
   Map<int, List<Map<String, dynamic>>>? _episodes;
   String? _error;
   Map<(int, int), JellyItem> _watched = const {};
+  String? _watchedError;
+
+  /// The latest requests; answers to earlier ones are dropped.
+  int _episodeRequest = 0, _watchedRequest = 0;
   final _open = <int>{};
 
   Services get services => widget.services;
@@ -47,23 +53,44 @@ class _SeasonsState extends State<Seasons> {
   @override
   void didUpdateWidget(Seasons old) {
     super.didUpdateWidget(old);
-    // A new object means the library or the watch history was fetched again.
-    if (!identical(old.media.raw, widget.media.raw)) _load();
+    // A new object means the library or the watch history was fetched again;
+    // only a change to this show is a reason to ask for its episodes again.
+    if (old.media.id != widget.media.id) _episodes = null;
+    if (old.jellyfin?.id != widget.jellyfin?.id) {
+      _watched = const {};
+      _watchedError = null;
+    }
+    if (!identical(old.media.raw, widget.media.raw) &&
+        (_error != null ||
+            jsonEncode(old.media.raw) != jsonEncode(widget.media.raw))) {
+      _load();
+    }
     if (!identical(old.jellyfin, widget.jellyfin)) _loadWatched();
   }
 
   Future<void> _loadWatched() async {
+    final request = ++_watchedRequest;
     final id = widget.jellyfin?.id;
     if (id == null) return;
     try {
       final watched = await services.watchedEpisodes(id);
-      if (mounted) setState(() => _watched = watched);
-    } catch (_) {
-      // Episodes still show, without watched marks.
+      if (!mounted || request != _watchedRequest) return;
+      setState(() {
+        _watched = watched;
+        _watchedError = null;
+      });
+    } catch (e) {
+      if (!mounted || request != _watchedRequest) return;
+      // Old marks would offer the wrong action.
+      setState(() {
+        _watched = const {};
+        _watchedError = 'What is watched could not be loaded. $e';
+      });
     }
   }
 
   Future<void> _load() async {
+    final request = ++_episodeRequest;
     try {
       final episodes = await services.episodes(widget.media.id)
         ..sort(
@@ -74,14 +101,14 @@ class _SeasonsState extends State<Seasons> {
       for (final e in episodes) {
         (bySeason[e['seasonNumber'] as int] ??= []).add(e);
       }
-      if (mounted) {
+      if (mounted && request == _episodeRequest) {
         setState(() {
           _episodes = bySeason;
           _error = null;
         });
       }
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted && request == _episodeRequest) setState(() => _error = '$e');
     }
   }
 
@@ -119,6 +146,11 @@ class _SeasonsState extends State<Seasons> {
   /// Slivers, so a season of hundreds only builds the rows near the screen.
   @override
   Widget build(BuildContext context) {
+    // Counted in one pass, not once over everything for each season.
+    final seen = <int, int>{};
+    for (final MapEntry(:key, :value) in _watched.entries) {
+      if (value.played) seen[key.$1] = (seen[key.$1] ?? 0) + 1;
+    }
     return SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(
@@ -131,19 +163,33 @@ class _SeasonsState extends State<Seasons> {
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Text(_error!, style: const TextStyle(color: muted)),
                 ),
+              if (_watchedError != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _watchedError!,
+                        style: const TextStyle(color: muted),
+                      ),
+                      TextButton(
+                        onPressed: _loadWatched,
+                        child: const Text('Try again'),
+                      ),
+                    ],
+                  ),
+                ),
             ],
           ),
         ),
-        for (final season in widget.media.seasons) _season(season),
+        for (final season in widget.media.seasons)
+          _season(season, seen[season['seasonNumber']] ?? 0),
       ],
     );
   }
 
-  int _seenIn(int season) => _watched.entries
-      .where((e) => e.key.$1 == season && e.value.played)
-      .length;
-
-  Widget _season(Map<String, dynamic> season) {
+  Widget _season(Map<String, dynamic> season, int seen) {
     final number = season['seasonNumber'] as int;
     final open = _open.contains(number);
     final episodes = _episodes?[number] ?? const [];
@@ -158,7 +204,7 @@ class _SeasonsState extends State<Seasons> {
         ),
         sliver: SliverMainAxisGroup(
           slivers: [
-            SliverToBoxAdapter(child: _header(season, number, open)),
+            SliverToBoxAdapter(child: _header(season, number, open, seen)),
             if (open)
               SliverList.builder(
                 itemCount: episodes.length,
@@ -178,7 +224,7 @@ class _SeasonsState extends State<Seasons> {
     );
   }
 
-  Widget _header(Map<String, dynamic> season, int number, bool open) {
+  Widget _header(Map<String, dynamic> season, int number, bool open, int seen) {
     final name = number == 0 ? 'Specials' : 'Season $number';
     final stats = season['statistics'] as Map? ?? const {};
     final files = stats['episodeFileCount'] as int? ?? 0;
@@ -200,8 +246,7 @@ class _SeasonsState extends State<Seasons> {
               subtitle: Text(
                 [
                   '$files of $aired episodes',
-                  if (_seenIn(number) case final seen when seen > 0)
-                    '$seen watched',
+                  if (seen > 0) '$seen watched',
                   if (size > 0) formatSize(size),
                   if (!monitored) 'not monitored',
                 ].join(' • '),
@@ -279,6 +324,7 @@ class _SeasonsState extends State<Seasons> {
           episode['seasonNumber'] as int,
           episode['episodeNumber'] as int,
         )];
+    final overview = episode['overview'] as String? ?? '';
     return ListTile(
       dense: true,
       contentPadding: const EdgeInsets.only(left: 16, right: 4),
@@ -332,35 +378,33 @@ class _SeasonsState extends State<Seasons> {
           ]),
         ],
       ),
-      onTap: () {
-        final overview = episode['overview'] as String? ?? '';
-        if (overview.isEmpty) return;
-        showModalBottomSheet<void>(
-          context: context,
-          useSafeArea: true,
-          showDragHandle: true,
-          isScrollControlled: true,
-          builder: (context) => SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                    ),
+      onTap: overview.isEmpty
+          ? null
+          : () => showModalBottomSheet<void>(
+              context: context,
+              useSafeArea: true,
+              showDragHandle: true,
+              isScrollControlled: true,
+              builder: (context) => SafeArea(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(overview, style: const TextStyle(height: 1.45)),
+                    ],
                   ),
-                  const SizedBox(height: 10),
-                  Text(overview, style: const TextStyle(height: 1.45)),
-                ],
+                ),
               ),
             ),
-          ),
-        );
-      },
     );
   }
 }

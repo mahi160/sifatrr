@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
 
+import '../api.dart';
 import '../data.dart';
+import '../jellyfin.dart';
 import '../queue.dart';
 import '../settings.dart';
 import '../store.dart';
@@ -42,6 +44,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       key: TextEditingController(text: widget.settings[key]),
   };
 
+  bool _saving = false;
+
   /// Follows changes made elsewhere, keeping what is still being typed.
   @override
   void didUpdateWidget(SettingsScreen old) {
@@ -78,7 +82,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(text)));
 
+  /// Whether what is saved is enough to use the server.
+  bool _saved(String prefix, String secret) =>
+      widget.settings['$prefix$secret'].isNotEmpty &&
+      (widget.settings['${prefix}Url'].isNotEmpty ||
+          widget.settings['${prefix}AltUrl'].isNotEmpty);
+
   Future<void> _test({required bool movies}) async {
+    final prefix = movies ? 'radarr' : 'sonarr';
+    if (addressProblem(_fields, prefix) case final problem?) {
+      return _say(problem);
+    }
     final arr = _services.arr(movies: movies);
     String result;
     try {
@@ -92,7 +106,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _signOut() async {
     try {
-      await _services.jellyfin.signOut();
+      // The server signed in to, whatever is typed by now.
+      await Services(
+        widget.settings,
+        widget.client,
+        store: widget.store,
+        queue: widget.queue,
+        version: widget.updater.version,
+      ).jellyfin.signOut();
     } catch (_) {
       // Forget the sign-in here even if the server cannot be told.
     }
@@ -108,7 +129,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) _say(result);
   }
 
-  Future<void> _save() => _store(_current);
+  Future<void> _save() async {
+    for (final prefix in ['sonarr', 'radarr', 'jellyfin']) {
+      if (addressProblem(_fields, prefix) case final problem?) {
+        return _say(problem);
+      }
+    }
+    setState(() => _saving = true);
+    await _store(_current);
+    if (mounted) setState(() => _saving = false);
+  }
 
   /// Signing in or out keeps only that, not whatever else is half typed.
   Future<void> _saveSignIn() => _store(
@@ -122,12 +152,73 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _store(Settings settings, {bool home = true}) async {
     try {
-      await settings.save();
+      await _persist(settings, home: home);
     } catch (_) {
       if (mounted) _say('Could not save the settings.');
-      return;
     }
-    if (mounted) widget.onSaved(settings, home: home);
+  }
+
+  /// Saves and applies [settings], running [saved] in between. A sign-in is not
+  /// taken along to an address that may be another server.
+  Future<void> _persist(
+    Settings settings, {
+    bool home = true,
+    VoidCallback? saved,
+  }) async {
+    var next = settings;
+    var signedOut = false;
+    final token = widget.settings['jellyfinToken'];
+    if (token.isNotEmpty &&
+        next['jellyfinToken'] == token &&
+        !await _sameJellyfin(next)) {
+      next = Settings({
+        ...next.values,
+        'jellyfinToken': '',
+        'jellyfinUserId': '',
+        'jellyfinUser': '',
+      });
+      signedOut = true;
+    }
+    await next.save();
+    saved?.call();
+    if (!mounted) return;
+    widget.onSaved(next, home: home && !signedOut);
+    if (signedOut) {
+      _say(
+        'Sign in to Jellyfin again: the new address could not be confirmed as '
+        'the same server.',
+      );
+    }
+  }
+
+  static Set<String> _jellyfinAddresses(Settings s) => {
+    for (final key in ['jellyfinUrl', 'jellyfinAltUrl'])
+      if (s[key].isNotEmpty) normalizeUrl(s[key]),
+  };
+
+  /// Whether every address new in [next] answers as the saved server.
+  Future<bool> _sameJellyfin(Settings next) async {
+    final old = _jellyfinAddresses(widget.settings);
+    final added = _jellyfinAddresses(next).difference(old);
+    if (added.isEmpty) return true;
+    Future<Object?> id(String url) async {
+      try {
+        final info = await Jellyfin(
+          urls: [url],
+          token: '',
+          userId: '',
+          deviceId: widget.settings['deviceId'],
+          version: widget.updater.version,
+          client: widget.client,
+        ).get('System/Info/Public', null, const Duration(seconds: 6));
+        return (info as Map)['Id'];
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final known = (await Future.wait(old.map(id))).nonNulls.toSet();
+    return (await Future.wait(added.map(id))).every(known.contains);
   }
 
   void _setUpAgain() => Navigator.push(
@@ -137,10 +228,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
         settings: _current,
         client: widget.client,
         version: widget.updater.version,
-        onDone: (settings) async {
-          Navigator.pop(route);
-          await _store(settings);
-        },
+        // Stays open, with what was typed, unless saving works.
+        onDone: (settings) => _persist(
+          settings,
+          saved: () {
+            if (route.mounted && (ModalRoute.of(route)?.isCurrent ?? false)) {
+              Navigator.pop(route);
+            }
+          },
+        ),
       ),
     ),
   );
@@ -195,7 +291,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return _section(
       name,
       icon,
-      connected: widget.settings['${prefix}Key'].isNotEmpty,
+      connected: _saved(prefix, 'Key'),
       children: [
         ...arrFields(_fields, name, prefix, port),
         Align(
@@ -233,7 +329,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _section(
             'Jellyfin',
             Icons.play_circle_rounded,
-            connected: signedIn,
+            connected: signedIn && _saved('jellyfin', 'Token'),
             children: signedIn
                 ? [
                     Text(
@@ -245,7 +341,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     Align(
                       alignment: Alignment.centerLeft,
                       child: OutlinedButton.icon(
-                        onPressed: _signOut,
+                        onPressed: _saving ? null : _signOut,
                         icon: const Icon(Icons.logout, size: 18),
                         label: const Text('Sign out'),
                       ),
@@ -279,7 +375,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ),
           const SizedBox(height: 4),
-          FilledButton(onPressed: _save, child: const Text('Save')),
+          FilledButton(
+            onPressed: _saving ? null : _save,
+            child: const Text('Save'),
+          ),
           const SizedBox(height: 8),
           TextButton.icon(
             onPressed: _setUpAgain,

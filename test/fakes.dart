@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -17,23 +19,61 @@ class MemoryQueueStore implements QueueStore {
   @override
   Future<Map<String, String>> readAll() async => {...files};
 
+  final claimed = <String>{};
+
+  @override
+  Future<String?> read(String name) async => files[name];
+
   @override
   Future<void> write(String name, String body) async => files[name] = body;
 
   @override
   Future<void> delete(String name) async => files.remove(name);
+
+  @override
+  Future<bool> claim(String name) async => claimed.add(name);
+
+  @override
+  Future<void> release(String name) async => claimed.remove(name);
+}
+
+/// A phone whose storage can be made to fail.
+class FailingQueueStore extends MemoryQueueStore {
+  bool failRead = false, failWrite = false, failDelete = false;
+
+  static const _error = FileSystemException('No space left');
+
+  @override
+  Future<Map<String, String>> readAll() async =>
+      failRead ? throw _error : super.readAll();
+
+  @override
+  Future<void> write(String name, String body) async =>
+      failWrite ? throw _error : super.write(name, body);
+
+  @override
+  Future<void> delete(String name) async =>
+      failDelete ? throw _error : super.delete(name);
 }
 
 class FakeDevice implements Device {
   bool watching = false;
+  bool failWatch = false;
+  bool denyNotify = false;
   var asked = 0;
   var releases = '';
 
   @override
-  Future<void> watchQueue(bool waiting) async => watching = waiting;
+  Future<void> watchQueue(bool waiting) async {
+    if (failWatch) throw PlatformException(code: 'unavailable');
+    watching = waiting;
+  }
 
   @override
-  Future<void> askToNotify() async => asked++;
+  Future<void> askToNotify() async {
+    asked++;
+    if (denyNotify) throw PlatformException(code: 'denied');
+  }
 
   @override
   Future<void> upcoming(String json) async => releases = json;
@@ -45,6 +85,9 @@ http.Response json(Object body, [int status = 200]) =>
 class MemoryStore implements Store {
   final files = <String, Saved>{};
 
+  /// Stamps what is saved; [startApp] gives it the app's clock.
+  DateTime Function() now = DateTime.now;
+
   @override
   String path(String folder, String key) => '$folder/$key';
 
@@ -54,10 +97,18 @@ class MemoryStore implements Store {
 
   @override
   Future<void> write(String folder, String key, List<int> bytes) async =>
-      files[path(folder, key)] = (
-        bytes: Uint8List.fromList(bytes),
-        at: DateTime.now(),
-      );
+      files[path(folder, key)] = (bytes: Uint8List.fromList(bytes), at: now());
+
+  @override
+  Future<int?> length(String folder, String key) async =>
+      files[path(folder, key)]?.bytes.length;
+
+  @override
+  Future<void> save(
+    String folder,
+    String key,
+    Stream<List<int>> chunks,
+  ) async => write(folder, key, [await for (final c in chunks) ...c]);
 
   @override
   Future<void> clear(String folder) async =>
@@ -73,8 +124,38 @@ class FakeServers {
   /// Hosts where something else now answers, with a web page.
   final impostors = <String>{};
 
-  /// Holds back every change until completed.
-  Completer<void>? stall;
+  bool deleteFails = false;
+
+  /// An add arrives, but its answer does not.
+  bool loseAdd = false;
+
+  /// Holds back title lookups until completed.
+  Completer<void>? stallLookup;
+
+  /// What every movie lookup answers, when set.
+  List<Map<String, dynamic>>? movieLookup;
+
+  /// What every show lookup answers, when set.
+  List<Map<String, dynamic>>? showLookup;
+
+  /// Paths, by their ending, that fail while the rest of the server answers.
+  final broken = <String>{};
+
+  /// Holds back the answer to "has the code been approved?".
+  Completer<void>? stallApproval;
+
+  /// Holds back paths, by their ending and optionally their method
+  /// (`'POST movie'`), until completed.
+  final stalls = <String, Completer<void>>{};
+
+  /// Each Jellyfin's own id, by host.
+  final jellyfinIds = <String, String>{};
+
+  /// Ids of movies whose deletion fails.
+  final undeletable = <String>{};
+
+  /// The status a lookup of a term fails with.
+  final lookupErrors = <String, int>{};
   final movies = <Map<String, dynamic>>[
     {
       'id': 5,
@@ -102,6 +183,9 @@ class FakeServers {
 
   var health = <Map<String, dynamic>>[];
   var collections = <Map<String, dynamic>>[];
+
+  /// What Sonarr's calendar lists, when set.
+  List<Map<String, dynamic>>? episodeCalendar;
   var history = <Map<String, dynamic>>[];
   var offers = <Map<String, dynamic>>[];
   var episodeFiles = <Map<String, dynamic>>[];
@@ -139,7 +223,10 @@ class FakeServers {
       'UserData': {'PlaybackPositionTicks': 40},
     };
     return switch (request.url.path) {
-      '/System/Info/Public' => json({'ProductName': 'Jellyfin Server'}),
+      '/System/Info/Public' => json({
+        'ProductName': 'Jellyfin Server',
+        'Id': jellyfinIds[request.url.host] ?? 'first',
+      }),
       '/QuickConnect/Enabled' => json(true),
       '/QuickConnect/Initiate' => json({'Secret': 'shh', 'Code': '123456'}),
       '/QuickConnect/Connect' => json({'Authenticated': approved}),
@@ -187,6 +274,76 @@ class FakeServers {
     };
   }
 
+  /// Requests no handler expected; each was answered with a 404.
+  final unexpected = <String>[];
+
+  http.Response _refuse(http.Request request) {
+    unexpected.add('${request.method} ${request.url.path}');
+    return json({'message': 'Unexpected request'}, 404);
+  }
+
+  /// Changes, each to only what it names.
+  http.Response _write(http.Request request, String path, bool sonarr) {
+    final titles = sonarr ? shows : movies;
+    final title = sonarr ? 'series' : 'movie';
+    final body = request.body.isEmpty
+        ? const <String, dynamic>{}
+        : jsonDecode(request.body) as Map<String, dynamic>;
+    final ok = json(<String, Object>{});
+    bool named(Object? ids, Object? id) => (ids as List).contains(id);
+    final one = path.startsWith('$title/')
+        ? titles.where((t) => '$title/${t['id']}' == path).firstOrNull
+        : null;
+    switch (request.method) {
+      case 'POST' when path == title:
+        if (addError != null) return json(addError!, 400);
+        final added = {...body, 'id': 9};
+        titles.add(added);
+        if (loseAdd) throw http.ClientException('connection lost');
+        return json(added, 201);
+      case 'POST' when path == 'command' || path == 'release':
+        return ok;
+      case 'PUT' when path == '$title/editor':
+        final ids = body[sonarr ? 'seriesIds' : 'movieIds'];
+        for (final t in titles.where((t) => named(ids, t['id']))) {
+          t.addAll({...body}..remove(sonarr ? 'seriesIds' : 'movieIds'));
+        }
+        return ok;
+      case 'PUT' when sonarr && one != null:
+        titles[titles.indexOf(one)] = body;
+        return ok;
+      case 'PUT' when sonarr && path == 'episode/monitor':
+        for (final e in episodeFiles) {
+          if (named(body['episodeIds'], e['id'])) {
+            e['monitored'] = body['monitored'];
+          }
+        }
+        return ok;
+      case 'DELETE':
+        if (deleteFails) return json({'message': 'Disk is read only'}, 500);
+        if (path == 'queue/bulk') {
+          queue.removeWhere((r) => named(body['ids'], r['id']));
+        } else if (sonarr && path == 'episodefile/bulk') {
+          for (final e in episodeFiles) {
+            if (named(body['episodeFileIds'], e['episodeFileId'])) {
+              e['episodeFileId'] = 0;
+            }
+          }
+        } else if (path.startsWith('$title/')) {
+          final id = path.substring(title.length + 1);
+          if (undeletable.contains(id)) {
+            return json({'message': 'Disk is read only'}, 500);
+          }
+          // Deleting what is already gone is not a fault of the request.
+          titles.removeWhere((t) => '${t['id']}' == id);
+        } else {
+          return _refuse(request);
+        }
+        return http.Response('', 200);
+    }
+    return _refuse(request);
+  }
+
   late final client = MockClient((request) async {
     requests.add(request);
     final url = request.url;
@@ -203,7 +360,7 @@ class FakeServers {
               'tag_name': 'v$release',
               'assets': [
                 {
-                  'name': 'app.apk',
+                  'name': 'trakrr-$release.apk',
                   'size': ?apkSize,
                   'browser_download_url': 'https://github.test/app.apk',
                 },
@@ -257,27 +414,44 @@ class FakeServers {
         ],
       });
     }
+    if (broken.any(url.path.endsWith)) {
+      return json({'message': 'Broken'}, 500);
+    }
+    if (url.path == '/QuickConnect/Connect' && stallApproval != null) {
+      await stallApproval!.future;
+    }
+    for (final MapEntry(:key, :value) in stalls.entries.toList()) {
+      final [...method, ending] = key.split(' ');
+      if (url.path.endsWith(ending) &&
+          (method.isEmpty || method.single == request.method)) {
+        await value.future;
+      }
+    }
     if (url.port == 8096) return _jellyfin(request);
     if (url.path == '/ping') return json({'status': 'OK'});
-    if (request.method != 'GET' && stall != null) await stall!.future;
     final path = url.path.replaceFirst('/api/v3/', '');
+    if (path.endsWith('/lookup') && stallLookup != null) {
+      await stallLookup!.future;
+    }
+    if (path.endsWith('/lookup')) {
+      final term = url.queryParameters['term'];
+      if (lookupErrors[term] case final status?) {
+        return http.Response('Lookup failed', status);
+      }
+      if (path == 'movie/lookup' && movieLookup != null) {
+        return json(movieLookup!);
+      }
+      if (path == 'series/lookup' && showLookup != null) {
+        return json(showLookup!);
+      }
+    }
     final sonarr = url.port == 8989;
-    if (request.method == 'POST' && path != 'command') {
-      if (addError != null) return json(addError!, 400);
-      final added = {
-        ...jsonDecode(request.body) as Map<String, dynamic>,
-        'id': 9,
-      };
-      (sonarr ? shows : movies).add(added);
-      return json(added, 201);
-    }
-    if (request.method == 'DELETE') {
-      if (path.startsWith('movie/')) movies.clear();
-      return http.Response('', 200);
-    }
-    if (request.method != 'GET') return json(<String, Object>{});
+    if (request.method != 'GET') return _write(request, path, sonarr);
     return switch (path) {
       'system/status' => json({'appName': sonarr ? 'Sonarr' : 'Radarr'}),
+      'calendar' when sonarr && episodeCalendar != null => json(
+        episodeCalendar!,
+      ),
       'calendar' when sonarr => json([
         {
           'seasonNumber': 2,
@@ -341,14 +515,32 @@ class FakeServers {
       ]),
       'qualityprofile' => json([
         {'id': 4, 'name': 'HD-1080p'},
+        {'id': 6, 'name': 'Ultra-HD'},
       ]),
       'rootfolder' => json([
         {'path': '/tv/Cartoon'},
         {'path': '/tv/Web'},
       ]),
-      _ when path.startsWith('series/') => json(shows.first),
-      _ => json(<Object>[]),
+      _ when path.startsWith('series/') => switch (shows.where(
+        (show) => 'series/${show['id']}' == path,
+      )) {
+        final found when found.isNotEmpty => json(found.first),
+        _ => _refuse(request),
+      },
+      'credit' || 'queue/status' => json(<Object>[]),
+      _ => _refuse(request),
     };
+  });
+}
+
+/// A phone set up with Sonarr and Radarr at `home`, plus [extra].
+void configure([Map<String, String> extra = const {}]) {
+  FlutterSecureStorage.setMockInitialValues({
+    'sonarrUrl': 'home:8989',
+    'sonarrKey': 's-key',
+    'radarrUrl': 'home:7878',
+    'radarrKey': 'r-key',
+    ...extra,
   });
 }
 
@@ -361,6 +553,7 @@ Future<void> startApp(
   required QueueStore queued,
   required FakeDevice device,
   void Function(MockStreamHandlerEventSink)? network,
+  DateTime Function()? now,
 }) async {
   tester.binding.defaultBinaryMessenger.setMockStreamHandler(
     const EventChannel('trakrr/network'),
@@ -376,6 +569,8 @@ Future<void> startApp(
   tester.view.padding = const FakeViewPadding(bottom: 144);
   tester.view.viewPadding = const FakeViewPadding(bottom: 144);
   addTearDown(tester.view.reset);
+  final clock = now ?? () => DateTime(2026, 3, 10, 9);
+  if (store is MemoryStore) store.now = clock;
   await tester.pumpWidget(
     TrakrrApp(
       key: UniqueKey(),
@@ -384,7 +579,7 @@ Future<void> startApp(
       queueStore: queued,
       device: device,
       version: '1.1.0',
-      now: () => DateTime(2026, 3, 10, 9),
+      now: clock,
     ),
   );
   await tester.pumpAndSettle();

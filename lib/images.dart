@@ -45,6 +45,24 @@ class CachedImage extends ImageProvider<CachedImage> {
     ImageDecoderCallback decode,
   ) => MultiFrameImageStreamCompleter(codec: _load(decode), scale: 1);
 
+  /// Downloads under way, shared by every size asked for meanwhile.
+  static final _fetching = <(http.Client, String), Future<Uint8List>>{};
+
+  Future<Uint8List> _download() =>
+      _fetching[(client, url)] ??= _get().whenComplete(() {
+        _fetching.remove((client, url));
+      });
+
+  Future<Uint8List> _get() async {
+    final response = await client
+        .get(Uri.parse(url))
+        .timeout(const Duration(seconds: 30));
+    if (response.statusCode != 200) {
+      throw http.ClientException('HTTP ${response.statusCode}');
+    }
+    return response.bodyBytes;
+  }
+
   Future<ui.Codec> _load(ImageDecoderCallback decode) async {
     Future<ui.Codec> decoded(Uint8List bytes) async =>
         decode(await ui.ImmutableBuffer.fromUint8List(bytes));
@@ -57,19 +75,10 @@ class CachedImage extends ImageProvider<CachedImage> {
           // Damaged on disk: download it again.
         }
       }
-      final response = await client
-          .get(Uri.parse(url))
-          .timeout(const Duration(seconds: 30));
-      if (response.statusCode != 200) {
-        throw http.ClientException('HTTP ${response.statusCode}');
-      }
+      final bytes = await _download();
       // Saved only once it decodes: a login page must not stick as a poster.
-      final codec = await decoded(response.bodyBytes);
-      unawaited(
-        store
-            .write('images', url, response.bodyBytes)
-            .catchError((Object _) {}),
-      );
+      final codec = await decoded(bytes);
+      unawaited(store.write('images', url, bytes).catchError((Object _) {}));
       return codec;
     } catch (_) {
       // Let a later build try again.

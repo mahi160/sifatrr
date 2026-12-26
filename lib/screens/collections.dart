@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../data.dart';
 import '../media.dart';
 import '../models.dart';
+import '../resource.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
@@ -57,12 +58,17 @@ class CollectionsScreen extends StatelessWidget {
           });
           final later = sets.indexWhere((s) => !_isOut(s));
           if (sets.isEmpty) {
+            // Without both lists, nothing is known to be missing or not.
+            final needed = <Resource<Object?>>[services.collections, library];
+            final String? text = needed.every((r) => r.data != null)
+                ? 'No collection is missing a film.'
+                : needed.any((r) => r.data == null && r.error != null)
+                ? 'Collections cannot be checked until Radarr answers. '
+                      'Pull down to try again.'
+                : null;
             return ListView(
               physics: const AlwaysScrollableScrollPhysics(),
-              children: [
-                Errors(errors),
-                const Message('No collection is missing a film.'),
-              ],
+              children: [Errors(errors), if (text != null) Message(text)],
             );
           }
           return ListView.builder(

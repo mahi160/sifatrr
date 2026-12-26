@@ -43,9 +43,39 @@ class _DetailsScreenState extends State<DetailsScreen> {
   Services get services => widget.services;
   late final _library = services.library(movies: widget.media.isMovie);
 
+  /// Fetches of the library before this page asked.
+  late final int _since;
+
+  List<Media>? _searched;
+  Media? _copy;
+
   /// The library's copy once there is one, so changes show up here.
-  Media get media =>
-      _library.data?.where(widget.media.isSameAs).firstOrNull ?? widget.media;
+  Media get media {
+    // Searched once per list: this is read many times in every build.
+    if (!identical(_library.data, _searched)) {
+      _searched = _library.data;
+      _copy = _searched?.where(widget.media.isSameAs).firstOrNull;
+    }
+    final copy = _copy;
+    if (copy != null) return copy;
+    // A list fetched since no longer has it, so its library id is dead.
+    if (widget.media.inLibrary && _library.fetches > _since) return _gone;
+    return widget.media;
+  }
+
+  /// The title without what only a library copy has.
+  late final _gone = Media(
+    {...widget.media.raw}..removeWhere((key, _) => _ofLibrary.contains(key)),
+    isMovie: _isMovie,
+  );
+
+  static const _ofLibrary = {
+    'id', 'path', 'rootFolderPath', 'folderName', 'added', 'monitored', //
+    'qualityProfileId', 'hasFile', 'movieFile', 'movieFileId', 'sizeOnDisk',
+    'statistics',
+  };
+
+  bool get _isMovie => widget.media.isMovie;
 
   String get _server => services.arr(movies: media.isMovie).name;
 
@@ -57,6 +87,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
 
   @override
   void dispose() {
+    _library.removeListener(_loadCollection);
     _changes.dispose();
     super.dispose();
   }
@@ -64,7 +95,14 @@ class _DetailsScreenState extends State<DetailsScreen> {
   @override
   void initState() {
     super.initState();
-    _library.load();
+    _since = _library.fetches;
+    // Asked again at once if a saved list lacks a title that claims to be in it.
+    _library.load(
+      force:
+          widget.media.inLibrary &&
+          !(_library.data?.any(widget.media.isSameAs) ?? true),
+    );
+    _library.addListener(_loadCollection);
     if (services.jellyfin.configured) services.watched.load();
     if (_collectionId != null) services.collections.load();
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadExtras());
@@ -90,10 +128,17 @@ class _DetailsScreenState extends State<DetailsScreen> {
     }
   }
 
+  /// The library's copy may know the series when what was tapped did not.
+  void _loadCollection() {
+    if (_collectionId == null || !mounted) return;
+    services.collections.load();
+    setState(() {});
+  }
+
   /// The film series a movie belongs to.
   int? get _collectionId {
     if (!widget.media.isMovie || !services.radarr.configured) return null;
-    final collection = widget.media.raw['collection'] as Map?;
+    final collection = media.raw['collection'] as Map?;
     return collection?['tmdbId'] as int?;
   }
 
@@ -126,6 +171,8 @@ class _DetailsScreenState extends State<DetailsScreen> {
       builder: (context) => StatefulBuilder(
         builder: (context, setDialog) => AlertDialog(
           backgroundColor: surface,
+          // A long title and large text leave the choice no room otherwise.
+          scrollable: true,
           title: Text('Delete ${title.title}?'),
           content: CheckboxListTile(
             contentPadding: EdgeInsets.zero,
@@ -384,6 +431,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
                       child: Artwork(
                         url: media.poster,
                         title: media.title,
+                        decorative: true,
                         width: posterWidth,
                         size: 'w780',
                         radius: 24,
@@ -422,19 +470,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
             if (media.overview.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
-                child: InkWell(
-                  onTap: () => setState(() => _expanded = !_expanded),
-                  child: Text(
-                    media.overview,
-                    maxLines: _expanded ? null : 4,
-                    overflow: _expanded ? null : TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Color(0xFFCFCBD3),
-                      fontSize: 14,
-                      height: 1.45,
-                    ),
-                  ),
-                ),
+                child: _overview(media.overview),
               ),
             if (media.fileFacts.isNotEmpty) ...[
               const SectionHeader('File'),
@@ -557,6 +593,58 @@ class _DetailsScreenState extends State<DetailsScreen> {
     ];
   }
 
+  /// Four lines, with a way to read the rest when there is more.
+  Widget _overview(String text) {
+    const style = TextStyle(
+      color: Color(0xFFCFCBD3),
+      fontSize: 14,
+      height: 1.45,
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final painter = TextPainter(
+          text: TextSpan(
+            text: text,
+            style: DefaultTextStyle.of(context).style.merge(style),
+          ),
+          maxLines: 4,
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        )..layout(maxWidth: constraints.maxWidth);
+        final long = painter.didExceedMaxLines;
+        painter.dispose();
+        void toggle() => setState(() => _expanded = !_expanded);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            GestureDetector(
+              // The button below says what a tap does.
+              excludeFromSemantics: true,
+              onTap: long ? toggle : null,
+              child: Text(
+                text,
+                maxLines: _expanded ? null : 4,
+                overflow: _expanded ? null : TextOverflow.ellipsis,
+                style: style,
+              ),
+            ),
+            if (long)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Semantics(
+                  expanded: _expanded,
+                  child: TextButton(
+                    onPressed: toggle,
+                    child: Text(_expanded ? 'Less' : 'More'),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
   /// The main action plus secondary ones, in one rounded bar.
   Widget _actions(Media media) {
     final trailer = media.trailerId ?? _extras?.trailerId;
@@ -587,7 +675,8 @@ class _DetailsScreenState extends State<DetailsScreen> {
                   )
                 : waiting != null && waiting.error == null
                 ? FilledButton.tonalIcon(
-                    onPressed: () => services.queue.remove(waiting),
+                    onPressed: () =>
+                        report(context, () => services.queue.remove(waiting)),
                     icon: const Icon(Icons.close),
                     label: const FittedBox(
                       fit: BoxFit.scaleDown,

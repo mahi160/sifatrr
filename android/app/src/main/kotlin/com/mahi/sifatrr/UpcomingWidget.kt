@@ -14,6 +14,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import org.json.JSONArray
+import org.json.JSONObject
 
 /** Coming releases on the home screen, from the list the app last saved. */
 class UpcomingWidget : AppWidgetProvider() {
@@ -26,6 +27,18 @@ class UpcomingWidget : AppWidgetProvider() {
     ) = draw(context, manager, id)
 
     private fun draw(context: Context, manager: AppWidgetManager, id: Int) {
+        val options = manager.getAppWidgetOptions(id)
+        fun height(key: String) = options.getInt(key, 180).takeIf { it > 0 } ?: 180
+        val saved = saved(context)
+        // Sideways a widget is its least height, upright its most.
+        manager.updateAppWidget(
+            id,
+            RemoteViews(
+                views(context, saved, height(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)),
+                views(context, saved, height(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT))))
+    }
+
+    private fun views(context: Context, saved: Saved?, height: Int): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_upcoming)
         val open = PendingIntent.getActivity(
             context, 0,
@@ -33,12 +46,11 @@ class UpcomingWidget : AppWidgetProvider() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         views.setOnClickPendingIntent(R.id.widget, open)
 
-        // As many rows as fit the size the widget was given.
-        val height = manager.getAppWidgetOptions(id)
-            .getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 180)
-        val rows = ((height - 44) / 38).coerceIn(1, 12)
+        // As many rows as fit, larger text taking more room.
+        val scale = context.resources.configuration.fontScale
+        val rows = ((height - 32 - 18 * scale) / (4 + 34 * scale)).toInt().coerceIn(1, 12)
         views.removeAllViews(R.id.rows)
-        val releases = upcoming(context).take(rows)
+        val releases = saved?.releases.orEmpty().take(rows)
         for ((day, title, detail) in releases) {
             val row = RemoteViews(context.packageName, R.layout.widget_row)
             row.setTextViewText(R.id.day, day)
@@ -46,18 +58,37 @@ class UpcomingWidget : AppWidgetProvider() {
             row.setTextViewText(R.id.detail, detail)
             views.addView(R.id.rows, row)
         }
+        views.setTextViewText(R.id.header, listOfNotNull("Coming up", saved?.note).joinToString(" • "))
+        views.setTextViewText(
+            R.id.empty,
+            when {
+                saved == null -> "Open Trakrr to fill this."
+                saved.partial -> "Some releases could not be loaded."
+                else -> "Nothing coming up."
+            })
         views.setViewVisibility(R.id.empty, if (releases.isEmpty()) View.VISIBLE else View.GONE)
-        manager.updateAppWidget(id, views)
+        return views
     }
 
-    /** Day, title and detail of everything from today on. */
-    private fun upcoming(context: Context): List<Triple<String, String, String>> = try {
-        val saved = JSONArray(File(context.filesDir, "upcoming.json").readText())
+    /**
+     * Day, title and detail of everything from today on; [note] says how far the
+     * list is to be trusted.
+     */
+    private class Saved(
+        val releases: List<Triple<String, String, String>>,
+        val partial: Boolean,
+        val note: String?)
+
+    private fun saved(context: Context): Saved? = try {
+        val text = File(context.filesDir, "upcoming.json").readText()
+        // 0.3.0 saved the list alone.
+        val whole = if (text.startsWith("[")) null else JSONObject(text)
+        val list = whole?.getJSONArray("releases") ?: JSONArray(text)
         val dates = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val today = dates.format(Calendar.getInstance().time)
         val tomorrow = dates.format(Calendar.getInstance().apply { add(Calendar.DATE, 1) }.time)
         val name = SimpleDateFormat("EEE d MMM", Locale.getDefault())
-        (0 until saved.length()).map(saved::getJSONObject)
+        val releases = (0 until list.length()).map(list::getJSONObject)
             .filter { it.getString("day") >= today }
             .map {
                 val day = it.getString("day")
@@ -71,9 +102,16 @@ class UpcomingWidget : AppWidgetProvider() {
                     it.getString("detail") +
                         if (it.getBoolean("downloaded")) " • Downloaded" else "")
             }
+        val partial = whole?.optBoolean("partial") == true
+        val synced = whole?.optString("synced").orEmpty().take(10)
+        val note = listOfNotNull(
+            if (synced.isEmpty() || synced == today) null
+            else "as of " + name.format(dates.parse(synced)!!),
+            if (partial) "incomplete" else null)
+        Saved(releases, partial, note.joinToString(", ").ifEmpty { null })
     } catch (_: Exception) {
         // Nothing saved yet.
-        emptyList()
+        null
     }
 
     companion object {

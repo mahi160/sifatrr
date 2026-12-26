@@ -2,6 +2,10 @@
 # Builds the APK and publishes it as a GitHub release, which installed apps
 # pick up. Bump `version:` in pubspec.yaml first, both parts of x.y.z+build.
 # Release notes: ./release.sh "text"
+# Only check whether a release could be made: ./release.sh --check
+#
+# Only stable releases: the app does not offer drafts or pre-releases.
+# If a run fails, nothing is published unless it says otherwise: fix and rerun.
 #
 # Android only installs an update signed with the same key as the installed
 # app. That is ~/.android/debug.keystore on the build machine: back it up.
@@ -13,33 +17,68 @@ certificate=007cf9fdc74d65b56c7e940eedc793cefc9567d7b91b7daf954270e8af404bd0
 
 die() { echo "$*" >&2; exit 1; }
 
-apksigner=$(ls "${ANDROID_HOME:?set ANDROID_HOME}"/build-tools/*/apksigner | sort -V | tail -1)
-version=$(sed -n 's/^version: \([0-9]*\.[0-9]*\.[0-9]*\)+[0-9]*$/\1/p' pubspec.yaml)
-build=$(sed -n 's/^version: .*+\([0-9]*\)$/\1/p' pubspec.yaml)
-[[ -n $version && -n $build ]] || die "pubspec.yaml needs: version: x.y.z+build"
+apksigner=$(ls "${ANDROID_HOME:?set ANDROID_HOME}"/build-tools/*/apksigner 2>/dev/null |
+  sort -V | tail -1) || die "No apksigner under $ANDROID_HOME/build-tools."
+n='(0|[1-9][0-9]*)'
+line=$(grep -E "^version: $n\.$n\.$n\+[1-9][0-9]*$" pubspec.yaml) ||
+  die "pubspec.yaml needs: version: x.y.z+build"
+version=${line#version: }
+build=${version#*+}
+version=${version%+*}
+tag=v$version
+asset=trakrr-$version.apk # The name the app looks for.
 [[ -z $(git status --porcelain) ]] || die "Commit your changes first."
+head=$(git rev-parse HEAD)
+
+# The commit [tag] points at on GitHub; empty when there is no such tag.
+tagged() {
+  git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -1 | cut -f1
+}
 
 # Both numbers must go up: the app offers by version, Android installs by build.
-latest=$(gh release list --limit 1 --exclude-drafts --json tagName -q '.[].tagName')
+latest=$(gh release list --limit 1000 --exclude-drafts --exclude-pre-releases \
+  --json tagName -q '.[].tagName' | sort -V | tail -1)
 if [[ -n $latest ]]; then
   newest=$(printf '%s\n' "${latest#v}" "$version" | sort -V | tail -1)
-  [[ v$version != "$latest" && $newest == "$version" ]] ||
+  [[ $tag != "$latest" && $newest == "$version" ]] ||
     die "$latest is already released: bump the version in pubspec.yaml."
   git fetch --quiet --tags origin
   previous=$(git show "$latest:pubspec.yaml" | sed -n 's/^version: .*+\([0-9]*\)$/\1/p')
+  [[ -n $previous ]] || die "Cannot read the build number of $latest."
   ((build > previous)) || die "The build number must be above $previous."
+fi
+# gh would release an existing tag as it is, whatever is being built.
+existing=$(tagged)
+[[ -z $existing || $existing == "$head" ]] ||
+  die "Tag $tag is already on another commit: bump the version."
+! gh release view "$tag" >/dev/null 2>&1 ||
+  die "A release or draft for $tag exists: look at it on GitHub."
+
+if [[ ${1:-} == --check ]]; then
+  echo "$tag (build $build) can be released."
+  exit
 fi
 
 flutter analyze
 flutter test
 flutter build apk --release --split-per-abi
 
-apk=build/trakrr-$version.apk
+apk=build/$asset
 cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$apk"
 # A new machine or a deleted keystore would silently sign with another key.
 "$apksigner" verify --print-certs "$apk" | grep -q "SHA-256 digest: $certificate" ||
   die "Not signed with the release key: installed apps would reject this APK."
 
-git push
-gh release create "v$version" "$apk" --target "$(git rev-parse HEAD)" \
-  --title "v$version" --notes "${1:-Trakrr $version}"
+git push || die "Push failed: nothing was published."
+gh release create "$tag" "$apk" --target "$head" \
+  --title "$tag" --notes "${1:-Trakrr $version}" ||
+  die "Publishing failed after the push. If GitHub shows a draft or release for $tag, delete it; then rerun."
+
+# Success is what GitHub now serves, not that the upload command returned.
+size=$(($(wc -c <"$apk")))
+gh release view "$tag" --json isDraft,isPrerelease,assets \
+  -q 'select((.isDraft or .isPrerelease) | not) | .assets[] | "\(.name) \(.size)"' |
+  grep -qxF "$asset $size" ||
+  die "$tag is on GitHub, but not as a stable release with $asset of $size bytes: check it."
+[[ $(tagged) == "$head" ]] || die "$tag does not point at $head: check it."
+echo "Released $tag."

@@ -31,7 +31,7 @@ class NetworkException extends ApiException {
 
 /// Something answered, but not the server that was expected.
 class WrongServerException extends ApiException {
-  WrongServerException(String name)
+  WrongServerException(String name, {super.status})
     : super(
         'That address did not answer like $name. Check the port and URL base.',
       );
@@ -41,6 +41,33 @@ String normalizeUrl(String input) {
   var url = input.trim().replaceAll(RegExp(r'/+$'), '');
   if (url.isNotEmpty && !url.contains('://')) url = 'http://$url';
   return url;
+}
+
+/// What is wrong with an address as typed; null when it can be used or is empty.
+String? urlProblem(String input) {
+  final url = normalizeUrl(input);
+  if (url.isEmpty) return null;
+  final uri = Uri.tryParse(url);
+  if (uri == null ||
+      url.contains(RegExp(r'\s')) ||
+      // A scheme typed without its host.
+      url.startsWith(RegExp('http://https?:')) ||
+      uri.host.isEmpty ||
+      uri.host.contains('%') ||
+      uri.hasPort && (uri.port < 1 || uri.port > 65535)) {
+    return 'Enter an address like 192.168.1.10:8989 or '
+        'https://example.com/sonarr.';
+  }
+  if (uri.scheme != 'http' && uri.scheme != 'https') {
+    return 'Use http:// or https://.';
+  }
+  if (uri.userInfo.isNotEmpty) {
+    return 'Leave the user name and password out of the address.';
+  }
+  if (uri.hasQuery || uri.hasFragment) {
+    return 'Leave out “?”, “#” and what follows them.';
+  }
+  return null;
 }
 
 /// Whether what is sent to [url] is encrypted: by HTTPS, or by Tailscale.
@@ -106,12 +133,17 @@ Future<String> _choose(
 /// A server with more than one address, so the same settings work at home and
 /// away.
 abstract class Server {
-  Server({required this.name, required List<String> urls, required this.client})
-    : urls = urls.map(normalizeUrl).where((u) => u.isNotEmpty).toList();
+  Server({
+    required this.name,
+    required List<String> urls,
+    required this.client,
+    this.now = DateTime.now,
+  }) : urls = urls.map(normalizeUrl).where((u) => u.isNotEmpty).toList();
 
   final String name;
   final List<String> urls;
   final http.Client client;
+  final DateTime Function() now;
 
   /// Sent with every request except the one that looks for the server.
   Map<String, String> get credentials;
@@ -134,6 +166,9 @@ abstract class Server {
   /// Counts [reconnect]s, to tell answers from an earlier network apart.
   int _network = 0;
 
+  /// Which server the settings point at, however its addresses are ordered.
+  String get identity => ([...urls]..sort()).join(',');
+
   /// The address in use, or the best guess while none has answered.
   String get base => _base ?? _last ?? urls.first;
 
@@ -148,9 +183,12 @@ abstract class Server {
   }
 
   /// No address answered a moment ago, so searches need not wait to find out.
-  bool get recentlyUnreachable =>
-      _unreachable != null &&
-      DateTime.now().difference(_unreachable!) < const Duration(seconds: 30);
+  bool get recentlyUnreachable {
+    final since = _unreachable;
+    if (since == null) return false;
+    final age = now().difference(since);
+    return !age.isNegative && age < const Duration(seconds: 30);
+  }
 
   /// The address that answers.
   Future<String> address() {
@@ -166,14 +204,18 @@ abstract class Server {
       if (network == _network) {
         _base = url;
         _unreachable = null;
+        return url;
       }
-      return url;
     } on ApiException {
-      if (network == _network) _unreachable = DateTime.now();
-      rethrow;
+      if (network == _network) {
+        _unreachable = now();
+        rethrow;
+      }
     } finally {
       if (network == _network) _probing = null;
     }
+    // Found on a network since left: nothing is to be sent there.
+    return address();
   }
 
   Future<String> _probe() async {
@@ -299,13 +341,22 @@ abstract class Server {
         'Cannot reach $name at $url. Check the address and Tailscale.',
       );
     }
-    if (status == 401) throw ApiException(rejected);
+    if (status == 401) throw ApiException(rejected, status: status);
     // A redirect or web page instead of JSON: usually a wrong port or URL base.
     if (status >= 300 && status < 400 || _isPage(bytes)) {
-      throw WrongServerException(name);
+      throw WrongServerException(name, status: status);
     }
     if (status >= 300) {
-      final detail = switch (await _decode(bytes)) {
+      Object? answer;
+      try {
+        answer = await _decode(bytes);
+      } on WrongServerException {
+        // A server that failed or is busy may say so in plain text.
+        if (status != 500 && status != 429) {
+          throw WrongServerException(name, status: status);
+        }
+      }
+      final detail = switch (answer) {
         [{'errorMessage': final String m}, ...] => m,
         {'message': final String m} => m,
         _ => 'HTTP $status',
@@ -331,6 +382,7 @@ class ArrClient extends Server {
     required super.urls,
     required this.apiKey,
     required super.client,
+    super.now,
   });
 
   final String apiKey;

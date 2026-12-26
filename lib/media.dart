@@ -17,6 +17,25 @@ typedef Status = ({String label, Tone tone});
 class Media {
   Media(this.raw, {required this.isMovie, this.partial = false});
 
+  /// What a TMDB list says about a title: not yet the server's object.
+  factory Media.fromTmdb(
+    Map<String, dynamic> item, {
+    required bool isMovie,
+  }) => Media(
+    {
+      'tmdbId': item['id'],
+      'title': item[isMovie ? 'title' : 'name'],
+      'year': int.tryParse(
+        '${item[isMovie ? 'release_date' : 'first_air_date']}'.split('-').first,
+      ),
+      'overview': item['overview'],
+      if (item['poster_path'] != null)
+        'remotePoster': 'https://image.tmdb.org/t/p/w342${item['poster_path']}',
+    },
+    isMovie: isMovie,
+    partial: true,
+  );
+
   final Map<String, dynamic> raw;
   final bool isMovie;
 
@@ -191,7 +210,8 @@ class Media {
   bool get downloaded {
     if (isMovie) return raw['hasFile'] == true;
     final total = _stats?['episodeCount'] as int? ?? 0;
-    return total > 0 && (_stats?['episodeFileCount'] as int? ?? 0) >= total;
+    final have = _stats?['episodeFileCount'] as int? ?? 0;
+    return have > 0 && have >= total;
   }
 
   bool get missing {
@@ -217,7 +237,7 @@ class Media {
     if (stats == null) return (label: 'In library', tone: Tone.good);
     final total = stats['episodeCount'] as int? ?? 0;
     final have = stats['episodeFileCount'] as int? ?? 0;
-    if (have >= total && have > 0) return downloaded;
+    if (this.downloaded) return downloaded;
     if (total == 0) return monitored ? unreleased : unmonitored;
     if (have == 0) return monitored ? missing : unmonitored;
     return (

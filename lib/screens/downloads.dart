@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../data.dart';
+import '../diagnostics.dart';
 import '../media.dart';
 import '../models.dart';
 import '../theme.dart';
@@ -29,6 +30,8 @@ class Downloads extends StatefulWidget {
 
 class _DownloadsState extends State<Downloads> with Polling {
   List<Download> _items = const [];
+  DateTime? _checked;
+  bool _failed = false;
 
   @override
   Duration get every => const Duration(seconds: 5);
@@ -40,32 +43,52 @@ class _DownloadsState extends State<Downloads> with Polling {
       if (!mounted) return;
       final keys = {for (final d in items) d.key};
       final finished = _items.any((old) => !keys.contains(old.key));
-      setState(() => _items = items);
+      setState(() {
+        _items = items;
+        _checked = widget.services.now();
+        _failed = false;
+      });
       if (finished) widget.onFinished();
-    } catch (_) {
-      // Server errors already show where the library loads.
+    } catch (e) {
+      diagnose('download progress', e);
+      // What was there stays, marked as old: nothing is known to have ended.
+      if (mounted) setState(() => _failed = true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_items.isEmpty) return const SizedBox.shrink();
+    if (_items.isEmpty && !_failed) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SectionHeader('Downloading'),
+        if (_items.isNotEmpty) const SectionHeader('Downloading'),
         for (final item in _items)
           DownloadCard(
             item,
-            onTap: () async {
-              await manageDownload(
-                context,
-                widget.services,
-                widget.changes,
-                item,
-              );
-              if (mounted) await pollNow();
-            },
+            removing: widget.changes.item == (item.isMovie, item.key),
+            onTap: widget.changes.busy
+                ? null
+                : () async {
+                    await manageDownload(
+                      context,
+                      widget.services,
+                      widget.changes,
+                      item,
+                    );
+                    if (mounted) await pollNow();
+                  },
+          ),
+        if (_failed)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(
+              _checked == null
+                  ? 'Download progress is unavailable.'
+                  : 'Download progress is not updating. Last checked '
+                        '${TimeOfDay.fromDateTime(_checked!).format(context)}.',
+              style: const TextStyle(color: wanted, fontSize: 12),
+            ),
           ),
       ],
     );
@@ -73,10 +96,16 @@ class _DownloadsState extends State<Downloads> with Polling {
 }
 
 class DownloadCard extends StatelessWidget {
-  const DownloadCard(this.download, {super.key, required this.onTap});
+  const DownloadCard(
+    this.download, {
+    super.key,
+    required this.onTap,
+    this.removing = false,
+  });
 
   final Download download;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
+  final bool removing;
 
   @override
   Widget build(BuildContext context) {
@@ -121,7 +150,7 @@ class DownloadCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  d.progressText,
+                  removing ? 'Removing…' : d.progressText,
                   style: TextStyle(
                     color: d.stuck ? wanted : muted,
                     fontSize: 12,
@@ -177,7 +206,7 @@ Future<void> manageDownload(
       ),
       ListTile(
         leading: const Icon(Icons.autorenew),
-        title: const Text('Remove and find another'),
+        title: const Text('Remove and blocklist'),
         subtitle: Text('$server will not pick this release again'),
         onTap: () => Navigator.pop(context, true),
       ),
@@ -200,5 +229,6 @@ Future<void> manageDownload(
   await changes.run(
     () => services.removeDownload(download, blocklist: blocklist),
     done: 'Removed ${download.title}',
+    item: (download.isMovie, download.key),
   );
 }

@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:trakrr/settings.dart';
 import 'package:trakrr/api.dart';
 import 'package:trakrr/images.dart';
 import 'package:trakrr/screens/details.dart';
@@ -22,16 +23,6 @@ void main() {
   late FakeDevice device;
   // Stands in for Android reporting a network coming or going.
   MockStreamHandlerEventSink? network;
-
-  void configure([Map<String, String> extra = const {}]) {
-    FlutterSecureStorage.setMockInitialValues({
-      'sonarrUrl': 'home:8989',
-      'sonarrKey': 's-key',
-      'radarrUrl': 'home:7878',
-      'radarrKey': 'r-key',
-      ...extra,
-    });
-  }
 
   setUp(() {
     servers = FakeServers();
@@ -108,10 +99,10 @@ void main() {
     await tapText(tester, 'Open Trakrr');
 
     expect(find.text('Continue watching'), findsOneWidget);
-    const storage = FlutterSecureStorage();
-    expect(await storage.read(key: 'sonarrUrl'), 'home:8989');
-    expect(await storage.read(key: 'radarrUrl'), '');
-    expect(await storage.read(key: 'jellyfinToken'), 'j-token');
+    final saved = await Settings.load();
+    expect(saved['sonarrUrl'], 'home:8989');
+    expect(saved['radarrUrl'], '');
+    expect(saved['jellyfinToken'], 'j-token');
   });
 
   testWidgets('a password signs in to Jellyfin and is not kept', (
@@ -139,9 +130,9 @@ void main() {
       (r) => r.url.path == '/Users/AuthenticateByName',
     );
     expect(jsonDecode(sent.body), {'Username': 'sifat', 'Pw': 'hunter2'});
-    final saved = await const FlutterSecureStorage().readAll();
-    expect(saved['jellyfinToken'], 'j-token');
-    expect(saved.values, isNot(contains('hunter2')));
+    expect((await Settings.load())['jellyfinToken'], 'j-token');
+    final stored = await const FlutterSecureStorage().readAll();
+    expect(stored.values.join(), isNot(contains('hunter2')));
   });
 
   const signedIn = {
@@ -271,6 +262,24 @@ void main() {
     expect(body, containsPair('rootFolderPath', '/tv/Web'));
     // The remembered profile no longer exists.
     expect(body, containsPair('qualityProfileId', 4));
+  });
+
+  testWidgets('adds with the folder and quality just picked', (tester) async {
+    await start(tester);
+    await search(tester);
+    await tapText(tester, 'Hot Show');
+    await tapText(tester, 'Add');
+    await tapText(tester, '/tv/Cartoon');
+    await tester.tap(find.text('/tv/Web').last);
+    await tester.pumpAndSettle();
+    await tapText(tester, 'HD-1080p');
+    await tester.tap(find.text('Ultra-HD').last);
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Add to Sonarr');
+
+    final body = jsonDecode(servers.post.body) as Map;
+    expect(body, containsPair('rootFolderPath', '/tv/Web'));
+    expect(body, containsPair('qualityProfileId', 6));
   });
 
   testWidgets('shows why adding failed and allows retry', (tester) async {
@@ -574,7 +583,7 @@ void main() {
     await start(tester);
     await tapText(tester, 'My Show');
     await tester.ensureVisible(find.byTooltip('Season 2 options'));
-    servers.stall = Completer<void>();
+    servers.stalls['PUT series/3'] = Completer<void>();
     Future<void> stopMonitoring(String season) async {
       await tester.tap(find.byTooltip('$season options'));
       for (var i = 0; i < 5; i++) {
@@ -588,7 +597,7 @@ void main() {
 
     await stopMonitoring('Season 1');
     await stopMonitoring('Season 2');
-    servers.stall!.complete();
+    servers.stalls['PUT series/3']!.complete();
     await tester.pumpAndSettle();
 
     // The second would have been built from the show before the first.
@@ -600,7 +609,7 @@ void main() {
     await search(tester);
     await tapText(tester, 'Hot Show');
     await tapText(tester, 'Add');
-    servers.stall = Completer<void>();
+    servers.stalls['POST series'] = Completer<void>();
     await tester.tap(find.text('Add to Sonarr'));
     await tester.pump();
     await tester.tapAt(const Offset(20, 40)); // Outside the sheet.
@@ -610,7 +619,7 @@ void main() {
       find.widgetWithText(FilledButton, 'Add'),
     );
     expect(add.onPressed, isNull);
-    servers.stall!.complete();
+    servers.stalls['POST series']!.complete();
     await tester.pumpAndSettle();
     expect(find.text('Added Hot Show'), findsOneWidget);
   });
@@ -623,12 +632,12 @@ void main() {
     await tester.tap(find.byTooltip('More actions'));
     await tester.pumpAndSettle();
     await tapText(tester, 'Delete');
-    servers.stall = Completer<void>();
+    servers.stalls['DELETE movie/5'] = Completer<void>();
     await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
     await tester.pump(const Duration(seconds: 1));
     await tester.tap(find.byType(BackButton));
     await tester.pump(const Duration(seconds: 1));
-    servers.stall!.complete();
+    servers.stalls['DELETE movie/5']!.complete();
     await tester.pumpAndSettle();
 
     expect(find.byTooltip('Library'), findsOneWidget);

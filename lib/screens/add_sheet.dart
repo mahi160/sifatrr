@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -78,6 +80,7 @@ class _AddSheetState extends State<AddSheet> {
     setState(() => _error = null);
     final route = ModalRoute.of(context);
     final navigator = Navigator.of(context);
+    var listed = true;
     final added = await widget.changes.run(
       () async {
         if (away) {
@@ -90,6 +93,7 @@ class _AddSheetState extends State<AddSheet> {
           await widget.services.queue.put(
             Waiting.of(
               media,
+              at: widget.services.arr(movies: media.isMovie).identity,
               profile: profile,
               folder: folder,
               monitor: _monitor,
@@ -97,21 +101,44 @@ class _AddSheetState extends State<AddSheet> {
             ),
           );
         } else {
+          var title = media;
+          // Looked up apart from the add: a failure here has written nothing.
+          if (title.partial) {
+            final full = await widget.services.resolve(title);
+            if (full == null) {
+              throw ApiException(
+                '$_server could not find this title. Nothing was added.',
+              );
+            }
+            if (full.partial) {
+              if (mounted) setState(() => _lost = true);
+              throw ApiException(
+                '$_server is out of reach. Nothing was added.',
+              );
+            }
+            if (full.inLibrary) {
+              throw ApiException('${media.title} is already on $_server.');
+            }
+            title = full;
+          }
           try {
-            await widget.services.add(
-              media,
+            listed = await widget.services.add(
+              title,
               addOptions(
-                isMovie: media.isMovie,
+                isMovie: title.isMovie,
                 profile: profile,
                 folder: folder,
                 monitor: _monitor,
                 search: _search,
               ),
             );
-          } on NetworkException {
+          } on NetworkException catch (e) {
             // Offer to queue it; sending checks whether it arrived after all.
             if (mounted) setState(() => _lost = true);
-            rethrow;
+            unawaited(widget.services.changed(movies: media.isMovie));
+            throw ApiException(
+              'No answer, so it may or may not have been added. ${e.message}',
+            );
           }
         }
         await _remember(profile, folder);
@@ -125,6 +152,11 @@ class _AddSheetState extends State<AddSheet> {
         return true;
       },
     );
+    if (added && !listed) {
+      widget.changes.say(
+        'Added ${media.title}. The library could not be refreshed yet.',
+      );
+    }
     // Not when the sheet was dismissed meanwhile: that would close the page.
     if (added && (route?.isCurrent ?? false)) navigator.pop();
   }
@@ -139,7 +171,13 @@ class _AddSheetState extends State<AddSheet> {
         top: false,
         child: SizedBox(
           height: media.isMovie ? 370 : 442,
-          child: Loader<_Options>(load: _loadOptions, builder: _form),
+          child: Loader<_Options>(
+            load: _loadOptions,
+            builder: (context, options) => ListenableBuilder(
+              listenable: widget.changes,
+              builder: (context, _) => _form(context, options),
+            ),
+          ),
         ),
       ),
     );
@@ -160,6 +198,8 @@ class _AddSheetState extends State<AddSheet> {
     final folder =
         _folder ?? options.folder ?? options.folders.first['path'] as String;
     final away = options.away || _lost;
+    // Nothing can be changed while what was chosen is on its way.
+    final busy = widget.changes.busy;
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
       children: [
@@ -180,22 +220,22 @@ class _AddSheetState extends State<AddSheet> {
         const SizedBox(height: 16),
         _dropdown<String>('Folder', folder, {
           for (final f in options.folders) f['path'] as String: f['path'],
-        }, (v) => _folder = v),
+        }, busy ? null : (v) => setState(() => _folder = v)),
         _dropdown<int>('Quality', profile, {
           for (final p in options.profiles) p['id'] as int: p['name'],
-        }, (v) => _profile = v),
+        }, busy ? null : (v) => setState(() => _profile = v)),
         if (!media.isMovie)
           _dropdown<String>('Monitor', _monitor, const {
             'all': 'All episodes',
             'future': 'Future episodes',
             'firstSeason': 'First season',
             'pilot': 'Pilot only',
-          }, (v) => _monitor = v),
+          }, busy ? null : (v) => setState(() => _monitor = v)),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Search for it now'),
           value: _search,
-          onChanged: (v) => setState(() => _search = v),
+          onChanged: busy ? null : (v) => setState(() => _search = v),
         ),
         if (_error != null)
           Padding(
@@ -205,19 +245,14 @@ class _AddSheetState extends State<AddSheet> {
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
           ),
-        ListenableBuilder(
-          listenable: widget.changes,
-          builder: (context, _) => FilledButton(
-            onPressed: widget.changes.busy
-                ? null
-                : () => _add(profile, folder, away: away),
-            child: Text(
-              widget.changes.busy
-                  ? 'Adding…'
-                  : away
-                  ? 'Add when connected'
-                  : 'Add to $_server',
-            ),
+        FilledButton(
+          onPressed: busy ? null : () => _add(profile, folder, away: away),
+          child: Text(
+            busy
+                ? 'Adding…'
+                : away
+                ? 'Add when connected'
+                : 'Add to $_server',
           ),
         ),
       ],
@@ -228,7 +263,7 @@ class _AddSheetState extends State<AddSheet> {
     String label,
     T value,
     Map<T, dynamic> choices,
-    ValueChanged<T> onChanged,
+    ValueChanged<T>? onChanged,
   ) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -241,7 +276,7 @@ class _AddSheetState extends State<AddSheet> {
           for (final MapEntry(:key, value: text) in choices.entries)
             DropdownMenuItem(value: key, child: Text('$text')),
         ],
-        onChanged: (v) => onChanged(v as T),
+        onChanged: onChanged == null ? null : (v) => onChanged(v as T),
       ),
     );
   }

@@ -29,7 +29,11 @@ class WaitingSection extends StatelessWidget {
           for (final w in queue.items)
             if (kind.includes(w.media)) w,
         ];
-        if (items.isEmpty) return const SizedBox.shrink();
+        final bad = queue.unreadable.length;
+        final failure = queue.failure;
+        if (items.isEmpty && bad == 0 && failure == null) {
+          return const SizedBox.shrink();
+        }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -37,15 +41,48 @@ class WaitingSection extends StatelessWidget {
               'Waiting to be added',
               subtitle: 'Sent once the server is reachable',
             ),
-            for (final w in items) _row(queue, w),
+            if (failure != null)
+              ListTile(
+                contentPadding: const EdgeInsets.only(left: 16, right: 4),
+                title: Text(failure),
+                trailing: LabelledAction(
+                  icon: Icons.refresh,
+                  label: 'Retry',
+                  onPressed: () => report(context, queue.load),
+                ),
+              ),
+            for (final w in items) _row(context, queue, w),
+            if (bad > 0)
+              ListTile(
+                contentPadding: const EdgeInsets.only(left: 16, right: 4),
+                title: Text(
+                  bad == 1
+                      ? 'A saved addition could not be read'
+                      : '$bad saved additions could not be read',
+                ),
+                trailing: LabelledAction(
+                  icon: Icons.close,
+                  label: 'Remove',
+                  tooltip: 'Remove what cannot be read',
+                  onPressed: () => report(context, queue.discardUnreadable),
+                ),
+              ),
           ],
         );
       },
     );
   }
 
-  Widget _row(AddQueue queue, Waiting w) {
-    final error = w.error;
+  Widget _row(BuildContext context, AddQueue queue, Waiting w) {
+    final server = services.arr(movies: w.isMovie);
+    // Sent nowhere until the user says it belongs on this server.
+    final elsewhere = server.configured && w.at != server.identity;
+    final error =
+        w.error ??
+        (elsewhere
+            ? 'Chosen with another ${server.name} address. Not sent.'
+            : null);
+    final blocked = queue.blocked[w.name];
     return ListTile(
       contentPadding: const EdgeInsets.only(left: 16, right: 4),
       leading: SizedBox(
@@ -54,31 +91,36 @@ class WaitingSection extends StatelessWidget {
         child: Artwork(
           url: w.media.poster,
           title: w.title,
+          decorative: true,
           width: 40,
           radius: 8,
         ),
       ),
       title: Text(w.title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(
-        error ?? w.folder,
+        error ?? blocked ?? w.folder,
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(color: error == null ? muted : wanted, fontSize: 12),
+        style: TextStyle(
+          color: error == null && blocked == null ? muted : wanted,
+          fontSize: 12,
+        ),
       ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (error != null)
+          if (error != null || blocked != null)
             LabelledAction(
               icon: Icons.refresh,
-              label: 'Retry',
-              onPressed: () => queue.retry(w),
+              label: elsewhere ? 'Send here' : 'Retry',
+              onPressed: () =>
+                  report(context, () => queue.retry(w, at: server.identity)),
             ),
           LabelledAction(
             icon: Icons.close,
             label: 'Remove',
             tooltip: 'Remove ${w.title}',
-            onPressed: () => queue.remove(w),
+            onPressed: () => report(context, () => queue.remove(w)),
           ),
         ],
       ),

@@ -52,6 +52,15 @@ class _HomeScreenState extends State<HomeScreen> {
               ...widget.services.healths,
             ],
             builder: _content,
+            // Kept on the phone, so shown though no server answers.
+            local: [
+              _update(),
+              WaitingSection(
+                services: widget.services,
+                kind: _kind,
+                onOpen: widget.onOpen,
+              ),
+            ],
           ),
         ),
       ],
@@ -63,8 +72,7 @@ class _HomeScreenState extends State<HomeScreen> {
       for (final r in widget.services.releases)
         if (_kind.includes(r.media)) r,
     ];
-    final owned = widget.services.owned.where(_kind.includes).toList();
-    final recent = owned.toList()..sort((a, b) => b.added.compareTo(a.added));
+    final recent = widget.services.newest.where(_kind.includes).toList();
     final missing = recent.where((m) => m.missing).take(20).toList();
     final services = widget.services;
     bool ofKind(JellyItem i) =>
@@ -79,10 +87,7 @@ class _HomeScreenState extends State<HomeScreen> {
         bottom: MediaQuery.paddingOf(context).bottom + 16,
       ),
       children: [
-        UpdateCard(
-          widget.updater,
-          margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-        ),
+        _update(),
         Errors(errors),
         ToolRow([
           _activity(),
@@ -132,8 +137,9 @@ class _HomeScreenState extends State<HomeScreen> {
             context,
             MaterialPageRoute<void>(
               builder: (_) => CalendarScreen(
-                releases: releases,
-                now: widget.now(),
+                services: widget.services,
+                kind: _kind,
+                now: widget.now,
                 onOpen: widget.onOpen,
               ),
             ),
@@ -180,18 +186,26 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _update() => UpdateCard(
+    widget.updater,
+    margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+  );
+
   Widget _activity() {
     final services = widget.services;
-    final downloading = services.downloads.length;
+    final downloading = services.downloads.where((d) => d.active).length;
     final stuck = services.downloads.where((d) => d.stuck).length;
+    final queued = services.downloads.length - downloading - stuck;
     final problems = services.problems.length + stuck;
     return ToolTile(
       icon: Icons.downloading,
       title: 'Activity',
       subtitle: [
         if (downloading > 0) '$downloading downloading',
+        if (queued > 0) '$queued in queue',
         if (problems > 0) '$problems ${problems == 1 ? 'problem' : 'problems'}',
-        if (downloading == 0 && problems == 0) 'Downloads and storage',
+        if (downloading == 0 && queued == 0 && problems == 0)
+          'Downloads and storage',
       ].join(' • '),
       alert: problems > 0,
       onTap: () => push(

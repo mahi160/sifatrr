@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'package:trakrr/screens/details.dart';
 
 import 'fakes.dart';
 
@@ -12,16 +14,6 @@ void main() {
   late MemoryQueueStore queued;
   late FakeDevice device;
   MockStreamHandlerEventSink? network;
-
-  void configure([Map<String, String> extra = const {}]) {
-    FlutterSecureStorage.setMockInitialValues({
-      'sonarrUrl': 'home:8989',
-      'sonarrKey': 's-key',
-      'radarrUrl': 'home:7878',
-      'radarrKey': 'r-key',
-      ...extra,
-    });
-  }
 
   const jellyfin = {
     'jellyfinUrl': 'home:8096',
@@ -139,8 +131,12 @@ void main() {
 
     await tester.scrollUntilVisible(find.text('Owned Film'), -200);
     await tapText(tester, 'Owned Film');
-    await tapText(tester, 'Remove and find another');
+    await tapText(tester, 'Remove and blocklist');
     expect(servers.requests.where((r) => r.method == 'DELETE'), isEmpty);
+    await tapText(tester, 'Cancel');
+    expect(servers.requests.where((r) => r.method == 'DELETE'), isEmpty);
+    await tapText(tester, 'Owned Film');
+    await tapText(tester, 'Remove and blocklist');
     await tapText(tester, 'Remove download');
 
     final sent = servers.only('DELETE');
@@ -149,6 +145,17 @@ void main() {
     expect(jsonDecode(sent.body), {
       'ids': [77],
     });
+  });
+
+  testWidgets('removing alone does not blocklist', (tester) async {
+    servers.queue = [download()];
+    await start(tester);
+    await tapText(tester, 'Activity');
+    await tapText(tester, 'Owned Film');
+    await tapText(tester, 'Remove');
+    await tapText(tester, 'Remove download');
+
+    expect(servers.only('DELETE').url.queryParameters['blocklist'], 'false');
   });
 
   testWidgets('a release can be picked by hand, after a question', (
@@ -211,6 +218,110 @@ void main() {
     });
   });
 
+  testWidgets('what stops being watched is not deleted', (tester) async {
+    configure(jellyfin);
+    servers.movies.first['sizeOnDisk'] = 1610612736;
+    await start(tester);
+    await open(tester, 'Library');
+    await tapText(tester, 'Free up space');
+    await tap(tester, find.byType(Checkbox));
+    await tapText(tester, 'Delete 1 • 1.5 GB');
+
+    // Unmarked on another device while the question is open.
+    servers.filmPlayed = false;
+    await tapText(tester, 'Delete files');
+
+    expect(servers.requests.where((r) => r.method == 'DELETE'), isEmpty);
+    expect(find.textContaining('No longer marked watched'), findsOneWidget);
+    await tapText(tester, 'OK');
+    expect(find.text('Select what to delete'), findsOneWidget);
+  });
+
+  testWidgets('a half done cleanup says what was changed', (tester) async {
+    configure(jellyfin);
+    servers
+      ..deleteFails = true
+      ..movies.clear()
+      ..shows.add({
+        'id': 3,
+        'tvdbId': 9,
+        'title': 'Long Show',
+        'status': 'continuing',
+        'statistics': {'sizeOnDisk': 1073741824},
+      })
+      ..shownInJellyfin = [
+        {
+          'Id': 'show',
+          'Type': 'Series',
+          'Name': 'Long Show',
+          'ProviderIds': {'Tvdb': '9'},
+          'UserData': {'Played': true},
+        },
+      ]
+      ..episodeFiles = [
+        {'id': 31, 'seasonNumber': 1, 'episodeNumber': 1, 'episodeFileId': 91},
+      ]
+      ..watchedEpisodes = {1};
+    await start(tester);
+    await open(tester, 'Library');
+    await tapText(tester, 'Free up space');
+    await tap(tester, find.byType(Checkbox));
+    await tapText(tester, 'Review 1 to delete');
+    expect(find.textContaining('size unknown'), findsOneWidget);
+    await tapText(tester, 'Delete files');
+
+    expect(find.textContaining('no longer monitored'), findsOneWidget);
+    expect(find.textContaining('Disk is read only'), findsOneWidget);
+  });
+
+  testWidgets('nothing beyond what was confirmed is deleted', (tester) async {
+    configure(jellyfin);
+    Map<String, Object> episode(int number, int file) => {
+      'id': 30 + number,
+      'seasonNumber': 1,
+      'episodeNumber': number,
+      'episodeFileId': file,
+    };
+    servers
+      ..movies.clear()
+      ..shows.add({
+        'id': 3,
+        'tvdbId': 9,
+        'title': 'Long Show',
+        'status': 'continuing',
+        'statistics': {'sizeOnDisk': 1073741824},
+      })
+      ..shownInJellyfin = [
+        {
+          'Id': 'show',
+          'Type': 'Series',
+          'Name': 'Long Show',
+          'ProviderIds': {'Tvdb': '9'},
+          'UserData': {'Played': true},
+        },
+      ]
+      // One file holds episodes 2 and 3, and only 2 is watched.
+      ..episodeFiles = [episode(1, 91), episode(2, 92), episode(3, 92)]
+      ..watchedEpisodes = {1, 2};
+    await start(tester);
+    await open(tester, 'Library');
+    await tapText(tester, 'Free up space');
+    await tap(tester, find.byType(Checkbox));
+    await tapText(tester, 'Review 1 to delete');
+    expect(find.textContaining('1 file of watched'), findsOneWidget);
+
+    servers.watchedEpisodes = {1, 2, 3}; // More would go now.
+    await tapText(tester, 'Delete files');
+    expect(find.textContaining('has changed'), findsOneWidget);
+    await tapText(tester, 'OK');
+
+    await tapText(tester, 'Review 1 to delete');
+    servers.down.add('8096'); // Watched can no longer be checked.
+    await tapText(tester, 'Delete files');
+
+    expect(servers.requests.where((r) => r.method != 'GET'), isEmpty);
+  });
+
   testWidgets('a show still airing loses only its watched episodes', (
     tester,
   ) async {
@@ -240,6 +351,7 @@ void main() {
             'seasonNumber': 1,
             'episodeNumber': i,
             'episodeFileId': 90 + i,
+            'episodeFile': {'size': (i == 1 ? 400 : 600) << 20},
           },
       ]
       // The second has not reached Jellyfin as watched.
@@ -248,7 +360,9 @@ void main() {
     await open(tester, 'Library');
     await tapText(tester, 'Free up space');
     await tap(tester, find.byType(Checkbox));
-    await tapText(tester, 'Delete 1 • 1.0 GB');
+    await tapText(tester, 'Review 1 to delete');
+    // Only what is watched goes, so only that is counted.
+    expect(find.text('Delete 400 MB of files?'), findsOneWidget);
     await tapText(tester, 'Delete files');
 
     expect(jsonDecode(servers.only('PUT').body), {
@@ -325,33 +439,24 @@ void main() {
     await start(tester);
     await tapText(tester, 'History');
 
-    String number(String label) => tester
-        .widget<Text>(
-          find
-              .descendant(
-                of: find.ancestor(
-                  of: find.text(label),
-                  matching: find.byType(Column),
-                ),
-                matching: find.byType(Text),
-              )
-              .first,
-        )
-        .data!;
-    expect(
-      (number('Movies'), number('Episodes'), number('Hours')),
-      ('1', '1', '2'),
-    );
+    Finder count(String label, int value) =>
+        find.bySemanticsLabel('$label: $value');
+    expect(count('Movies', 1), findsOneWidget);
+    expect(count('Episodes', 1), findsOneWidget);
+    expect(count('Hours', 2), findsOneWidget);
     expect(find.text('Yesterday'), findsOneWidget);
     await tapText(tester, 'All time');
-    expect((number('Movies'), number('Hours')), ('2', '3'));
+    expect(count('Movies', 2), findsOneWidget);
+    expect(count('Hours', 3), findsOneWidget);
   });
 
   testWidgets('the widget is given the coming releases', (tester) async {
     await start(tester);
 
-    final releases = jsonDecode(device.releases) as List;
-    expect(releases.first, {
+    final saved = jsonDecode(device.releases) as Map;
+    expect(saved['partial'], false);
+    expect(saved['synced'], startsWith('2026-03-10'));
+    expect((saved['releases'] as List).first, {
       'day': '2026-03-10',
       'title': 'Some Show',
       'detail': 'S2 • E3 - Pilot Light',
@@ -442,6 +547,25 @@ void main() {
     expect(find.text('Waiting to be added'), findsNothing);
   });
 
+  testWidgets('a title saved by 0.3.0 waits to be told where', (tester) async {
+    queued.files['add-movie-61'] = jsonEncode({
+      'movie': true,
+      'tmdbId': 61,
+      'title': 'Far Film',
+      'profile': 4,
+      'folder': '/tv/Web',
+      'monitor': 'all',
+      'search': true,
+    });
+    await start(tester);
+    expect(posts(), isEmpty);
+
+    await tapText(tester, 'Send here');
+
+    expect(posts(), [containsPair('rootFolderPath', '/tv/Web')]);
+    expect(find.text('Waiting to be added'), findsNothing);
+  });
+
   testWidgets('a queued title can be dropped', (tester) async {
     await queueWhileAway(tester);
     await tapText(tester, 'Cancel add');
@@ -449,6 +573,140 @@ void main() {
 
     expect(posts(), isEmpty);
     expect(find.text('Add'), findsOneWidget);
+  });
+
+  Map<String, Object?> saved({String title = 'Far Film', String? error}) => {
+    'movie': true,
+    'tmdbId': title == 'Far Film' ? 61 : 62,
+    'title': title,
+    'profile': 4,
+    'folder': '/tv/Web',
+    'monitor': 'all',
+    'search': true,
+    'at': 'http://home:7878',
+    'error': ?error,
+  };
+
+  testWidgets('what is waiting shows though no server answers', (tester) async {
+    queued.files['add-movie-61'] = jsonEncode(saved());
+    queued.files['add-movie-62'] = jsonEncode(
+      saved(title: 'Refused Film', error: 'No room'),
+    );
+    servers.down.add('home');
+    await start(tester);
+
+    expect(find.text('Waiting to be added'), findsOneWidget);
+    expect(find.byTooltip('Remove Far Film'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+
+    await comeHome(tester);
+    expect(find.text('Waiting to be added'), findsOneWidget);
+    expect(find.text('Try again'), findsNothing);
+  });
+
+  testWidgets('one send is reported once', (tester) async {
+    queued.files['add-movie-61'] = jsonEncode(saved());
+    servers.stalls['POST movie'] = Completer();
+    await startApp(
+      tester,
+      servers: servers,
+      store: store,
+      queued: queued,
+      device: device,
+      network: (events) => network = events,
+    );
+    network!.success(null);
+    await tester.pump();
+    // Queued while the first is still being sent.
+    queued.files['add-movie-62'] = jsonEncode(saved(title: 'Other Film'));
+    network!.success(null);
+    await tester.pump();
+    servers.stalls['POST movie']!.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.text('Added Far Film'), findsOneWidget);
+    // The follow-up round took up the new one.
+    expect(
+      servers.requests.where((r) => r.url.query.contains('tmdb%3A62')),
+      isNotEmpty,
+    );
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('Added Far Film'), findsNothing);
+  });
+
+  testWidgets('what others dealt with is fetched again', (tester) async {
+    await start(tester);
+    await open(tester, 'Library');
+    expect(find.text('Far Film'), findsNothing);
+
+    // Added from elsewhere, so there is nothing left to send or to announce.
+    servers.movies.add({'id': 8, 'tmdbId': 61, 'title': 'Far Film'});
+    queued.files['add-movie-61'] = jsonEncode(saved());
+    network!.success(null);
+    await tester.pumpAndSettle();
+    expect(find.text('Far Film'), findsOneWidget);
+    expect(find.text('Added Far Film'), findsNothing);
+
+    // Added and cleared by the background task.
+    queued.files['add-movie-62'] = jsonEncode(
+      saved(title: 'Other Film', error: 'No room'),
+    );
+    network!.success(null);
+    await tester.pumpAndSettle();
+    servers.movies.add({'id': 9, 'tmdbId': 62, 'title': 'Other Film'});
+    queued.files.clear();
+    network!.success(null);
+    await tester.pumpAndSettle();
+    expect(find.text('Other Film'), findsOneWidget);
+  });
+
+  testWidgets('a waiting show with a TVDB id opens without TMDB', (
+    tester,
+  ) async {
+    queued.files['add-show-42'] = jsonEncode({
+      ...saved(title: 'Hot Show', error: 'No room'),
+      'movie': false,
+      'tmdbId': 0,
+      'tvdbId': 42,
+      'at': 'http://home:8989',
+    });
+    await start(tester);
+    await tester.tap(find.text('Hot Show').first);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(DetailsScreen), findsOneWidget);
+    expect(
+      servers.requests.where((r) => r.url.host == 'api.themoviedb.org'),
+      isEmpty,
+    );
+  });
+
+  testWidgets('waiting titles keep a job through failures and restarts', (
+    tester,
+  ) async {
+    queued.files['add-movie-61'] = jsonEncode(saved());
+    servers.down.add('home');
+    device
+      ..failWatch = true
+      ..denyNotify = true;
+    await start(tester);
+    expect(device.watching, isFalse);
+
+    device.failWatch = false;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect((device.watching, device.asked), (true, 1));
+
+    // A new process finds the job gone.
+    device.watching = false;
+    await tester.pumpWidget(const SizedBox());
+    await start(tester);
+    expect(device.watching, isTrue);
   });
 
   testWidgets('the new screens fit large text', (tester) async {

@@ -103,9 +103,20 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   ],
                 ),
               ),
+              _note(
+                'Estimates from what Jellyfin marks played in this period, at '
+                'full runtime. A replay is not counted again, and undated '
+                'items count only in All time.',
+              ),
               _chart(all, now),
+              _note('The chart is always the last six months.'),
               if (recent.isEmpty && services.history.data != null)
                 const Message('Nothing watched yet.'),
+              if (recent.isNotEmpty)
+                _note(
+                  'Below: the latest ${recent.length} dated items, whichever '
+                  'period is chosen.',
+                ),
             ],
           );
         }
@@ -132,15 +143,25 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   Widget _number(int value, String label) => Expanded(
-    child: Column(
-      children: [
-        Text(
-          '$value',
-          style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700),
-        ),
-        Text(label, style: const TextStyle(color: muted, fontSize: 12)),
-      ],
+    child: Semantics(
+      container: true,
+      label: '$label: $value',
+      excludeSemantics: true,
+      child: Column(
+        children: [
+          Text(
+            '$value',
+            style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700),
+          ),
+          Text(label, style: const TextStyle(color: muted, fontSize: 12)),
+        ],
+      ),
     ),
+  );
+
+  static Widget _note(String text) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+    child: Text(text, style: const TextStyle(color: muted, fontSize: 12)),
   );
 
   /// Hours watched in each of the last six months.
@@ -149,24 +170,23 @@ class _HistoryScreenState extends State<HistoryScreen> {
       for (var back = 5; back >= 0; back--)
         DateTime(now.year, now.month - back),
     ];
+    final watched = <(int, int), Duration>{};
+    for (final item in all) {
+      if (item.lastPlayed case final at?) {
+        final month = (at.year, at.month);
+        watched[month] = (watched[month] ?? Duration.zero) + item.runtime;
+      }
+    }
     final hours = [
       for (final month in months)
-        all
-                .where(
-                  (i) =>
-                      i.lastPlayed?.year == month.year &&
-                      i.lastPlayed?.month == month.month,
-                )
-                .fold(Duration.zero, (t, i) => t + i.runtime)
-                .inMinutes /
-            60,
+        (watched[(month.year, month.month)] ?? Duration.zero).inMinutes / 60,
     ];
     final most = hours.fold(0.0, (a, b) => a > b ? a : b);
     if (most == 0) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
       child: Semantics(
-        label: 'Hours watched per month',
+        label: 'Estimated hours per month',
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
@@ -210,6 +230,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         child: Artwork(
           url: media?.poster,
           title: item.title,
+          decorative: true,
           width: 40,
           radius: 8,
         ),

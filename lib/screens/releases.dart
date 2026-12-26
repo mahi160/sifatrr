@@ -57,6 +57,7 @@ class _ReleasesScreenState extends State<ReleasesScreen> {
     final grabbed = await _changes.run(
       () => widget.services.grab(offer, movies: widget.media.isMovie),
       done: 'Sent to the download client',
+      item: offer,
     );
     if (grabbed && (route?.isCurrent ?? false)) navigator.pop();
   }
@@ -95,21 +96,24 @@ class _ReleasesScreenState extends State<ReleasesScreen> {
         builder: (context, offers) {
           if (offers.isEmpty) return const Message('Nothing found.');
           final rejected = offers.indexWhere((o) => o.rejections.isNotEmpty);
-          return ListView.builder(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.paddingOf(context).bottom + 16,
-            ),
-            itemCount: offers.length,
-            itemBuilder: (context, i) => Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (i == rejected)
-                  const SectionHeader(
-                    'Not recommended',
-                    subtitle: 'You can still download these',
-                  ),
-                _offer(offers[i]),
-              ],
+          return ListenableBuilder(
+            listenable: _changes,
+            builder: (context, _) => ListView.builder(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.paddingOf(context).bottom + 16,
+              ),
+              itemCount: offers.length,
+              itemBuilder: (context, i) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (i == rejected)
+                    const SectionHeader(
+                      'Not recommended',
+                      subtitle: 'You can still download these',
+                    ),
+                  _offer(offers[i]),
+                ],
+              ),
             ),
           );
         },
@@ -118,6 +122,7 @@ class _ReleasesScreenState extends State<ReleasesScreen> {
   }
 
   Widget _offer(Offer offer) => ListTile(
+    enabled: !_changes.busy,
     title: Text(
       offer.title,
       maxLines: 2,
@@ -127,6 +132,8 @@ class _ReleasesScreenState extends State<ReleasesScreen> {
     subtitle: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (_changes.item == offer)
+          const Text('Sending…', style: TextStyle(fontSize: 12)),
         Text(offer.detail, style: const TextStyle(color: muted, fontSize: 12)),
         if (offer.rejections.firstOrNull case final why?)
           Text(

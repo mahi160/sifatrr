@@ -9,17 +9,30 @@ import '../widgets.dart';
 class CalendarScreen extends StatelessWidget {
   const CalendarScreen({
     super.key,
-    required this.releases,
+    required this.services,
+    required this.kind,
     required this.now,
     required this.onOpen,
   });
 
-  final List<Release> releases;
-  final DateTime now;
+  final Services services;
+  final Kind kind;
+  final DateTime Function() now;
   final void Function(Media) onOpen;
 
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge(services.calendars),
+      builder: _page,
+    );
+  }
+
+  Widget _page(BuildContext context, Widget? _) {
+    final releases = [
+      for (final r in services.releases)
+        if (kind.includes(r.media)) r,
+    ];
     return Scaffold(
       appBar: AppBar(title: const Text('Releases')),
       body: releases.isEmpty
@@ -41,7 +54,7 @@ class CalendarScreen extends StatelessWidget {
                       Padding(
                         padding: const EdgeInsets.fromLTRB(0, 18, 0, 10),
                         child: Text(
-                          dayLabel(item.day, now),
+                          dayLabel(item.day, now()),
                           style: const TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w700,
@@ -63,6 +76,7 @@ class CalendarScreen extends StatelessWidget {
                           child: Artwork(
                             url: item.media.poster,
                             title: item.media.title,
+                            decorative: true,
                             width: 44,
                             radius: 8,
                           ),

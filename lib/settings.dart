@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -28,23 +29,70 @@ class Settings {
 
   String operator [](String key) => values[key] ?? '';
 
+  /// Everything in one entry, so a save is never half done. 0.3.0 kept an entry
+  /// per key, which is read until the first save.
+  static const _snapshot = 'settings';
+  static const _version = 1;
+
+  static Future<void>? _saving;
+
   static Future<Settings> load() async {
-    final values = {
-      for (final key in keys) key: await _storage.read(key: key) ?? '',
-    };
+    final saved = await _storage.read(key: _snapshot);
+    final settings = Settings(
+      saved != null
+          ? _parse(saved)
+          : {for (final key in keys) key: await _storage.read(key: key) ?? ''},
+    );
     // Jellyfin ties a sign-in to the device that made it.
-    if (values['deviceId']!.isEmpty) {
-      final random = Random.secure();
-      final id = List.generate(16, (_) => random.nextInt(16).toRadixString(16));
-      values['deviceId'] = 'trakrr-${id.join()}';
-      await _storage.write(key: 'deviceId', value: values['deviceId']);
+    if (settings['deviceId'].isEmpty) {
+      settings.values['deviceId'] = _newDeviceId();
+      await settings.save();
     }
-    return Settings(values);
+    return settings;
   }
 
+  static Map<String, String> _parse(String body) {
+    if (jsonDecode(body) case {
+      'version': _version,
+      'values': final Map<String, dynamic> values,
+    }) {
+      return {for (final key in keys) key: values[key] as String? ?? ''};
+    }
+    throw const FormatException('Not saved settings.');
+  }
+
+  static String _newDeviceId() {
+    final random = Random.secure();
+    final id = List.generate(16, (_) => random.nextInt(16).toRadixString(16));
+    return 'trakrr-${id.join()}';
+  }
+
+  /// Erases what cannot be read, only when the user asks for it.
+  static Future<Settings> reset() async {
+    await _storage.deleteAll();
+    final settings = Settings({'deviceId': _newDeviceId()});
+    await settings.save();
+    return settings;
+  }
+
+  /// One at a time, in the order asked.
   Future<void> save() async {
-    for (final key in keys) {
-      await _storage.write(key: key, value: this[key]);
+    final body = jsonEncode({
+      'version': _version,
+      'values': {for (final key in keys) key: this[key]},
+    });
+    while (_saving != null) {
+      try {
+        await _saving;
+      } catch (_) {
+        // Its own caller hears of it.
+      }
+    }
+    final write = _saving = _storage.write(key: _snapshot, value: body);
+    try {
+      await write;
+    } finally {
+      _saving = null;
     }
   }
 }

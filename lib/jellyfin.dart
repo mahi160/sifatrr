@@ -12,6 +12,7 @@ class Jellyfin extends Server {
     required this.deviceId,
     required this.version,
     required super.client,
+    super.now,
   }) : super(name: 'Jellyfin');
 
   final String token;
@@ -129,8 +130,9 @@ class JellyItem {
     return length > 0 ? (position / length).clamp(0, 1).toDouble() : 0;
   }
 
-  DateTime? get lastPlayed =>
-      DateTime.tryParse(_user['LastPlayedDate'] as String? ?? '')?.toLocal();
+  late final DateTime? lastPlayed = DateTime.tryParse(
+    _user['LastPlayedDate'] as String? ?? '',
+  )?.toLocal();
 
   Duration get runtime =>
       Duration(microseconds: (raw['RunTimeTicks'] as int? ?? 0) ~/ 10);
@@ -145,6 +147,7 @@ class WatchIndex {
     for (final item in items) {
       _byId[item.id] = item;
       for (final key in keysOfItem(item)) {
+        (_allByKey[key] ??= []).add(item);
         // Two copies of a film: the watched one counts.
         if (!(_byKey[key]?.played ?? false)) _byKey[key] = item;
       }
@@ -161,6 +164,7 @@ class WatchIndex {
   final List<JellyItem> items;
   final _byKey = <String, JellyItem>{};
   final _byId = <String, JellyItem>{};
+  final _allByKey = <String, List<JellyItem>>{};
 
   /// What both sides know a title by, most reliable first.
   static Iterable<String> keysOfItem(JellyItem item) => _keys(item.isMovie, {
@@ -189,12 +193,40 @@ class WatchIndex {
 
   JellyItem? byId(String? id) => _byId[id];
 
+  /// Which sources both have an id from, and it is not the same one.
+  static Set<String> _conflicts(Media m, JellyItem item) {
+    final theirs = {for (final k in keysOfItem(item)) k.split(':')[1]: k};
+    return {
+      for (final k in keysOfMedia(m))
+        if (theirs[k.split(':')[1]] case final other? when other != k)
+          k.split(':')[1],
+    };
+  }
+
+  /// Whether the id trusted most, TMDB for films and TVDB for shows, says
+  /// these are different titles.
+  static bool disagree(Media m, JellyItem item) =>
+      _conflicts(m, item).contains(m.isMovie ? 'Tmdb' : 'Tvdb');
+
+  /// The best match, for showing.
   JellyItem? find(Media m) {
     for (final key in keysOfMedia(m)) {
       final item = _byKey[key];
-      if (item != null) return item;
+      if (item != null && !disagree(m, item)) return item;
     }
     return null;
+  }
+
+  /// The match to delete by. Null when any id conflicts, when copies of a film
+  /// differ in being watched, or when a show has more than one copy.
+  JellyItem? certain(Media m) {
+    final matches = {for (final key in keysOfMedia(m)) ...?_allByKey[key]};
+    if (matches.isEmpty || !m.isMovie && matches.length > 1) return null;
+    final played = matches.first.played;
+    if (matches.any((i) => i.played != played || _conflicts(m, i).isNotEmpty)) {
+      return null;
+    }
+    return matches.first;
   }
 }
 
@@ -211,6 +243,10 @@ class Playing {
     session['UserName'],
     session['DeviceName'],
   ].whereType<String>().join(' on ');
+
+  /// One session's one title: two may be playing the same.
+  (Object?, String) get key => (session['Id'] ?? who, item.id);
+
   bool get paused => session['PlayState']?['IsPaused'] == true;
 
   double get progress {

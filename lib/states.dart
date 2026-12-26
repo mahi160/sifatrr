@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -9,10 +10,22 @@ import 'theme.dart';
 /// Shows the saved copy of [resources] at once, refreshes what is stale and
 /// reloads all on pull. [builder] must return something scrollable.
 class Synced extends StatefulWidget {
-  const Synced({super.key, required this.resources, required this.builder});
+  const Synced({
+    super.key,
+    required this.resources,
+    required this.builder,
+    this.local = const [],
+    this.onRefresh,
+  });
 
   final List<Resource<Object?>> resources;
   final Widget Function(BuildContext context, List<String> errors) builder;
+
+  /// Shown above the loading or error state while nothing has arrived.
+  final List<Widget> local;
+
+  /// What else a pull or a retry fetches again.
+  final Future<void> Function()? onRefresh;
 
   @override
   State<Synced> createState() => _SyncedState();
@@ -28,7 +41,8 @@ class _SyncedState extends State<Synced> {
   @override
   void didUpdateWidget(Synced old) {
     super.didUpdateWidget(old);
-    if (old.resources.length != widget.resources.length) _load();
+    // Another list may be the same length, e.g. one server swapped for another.
+    if (!listEquals(old.resources, widget.resources)) _load();
   }
 
   void _load() {
@@ -37,8 +51,10 @@ class _SyncedState extends State<Synced> {
     }
   }
 
-  Future<void> _reload() =>
-      Future.wait([for (final r in widget.resources) r.load(force: true)]);
+  Future<void> _reload() => Future.wait([
+    for (final r in widget.resources) r.load(force: true),
+    ?widget.onRefresh?.call(),
+  ]);
 
   @override
   Widget build(BuildContext context) {
@@ -48,16 +64,27 @@ class _SyncedState extends State<Synced> {
         final resources = widget.resources;
         final errors = {for (final r in resources) ?r.error}.toList();
         if (resources.isNotEmpty && resources.every((r) => r.data == null)) {
-          if (resources.any((r) => r.loading) ||
-              !resources.every((r) => r.error != null)) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          return Message(
-            errors.join('\n'),
-            action: FilledButton(
-              onPressed: _reload,
-              child: const Text('Try again'),
+          final waiting =
+              resources.any((r) => r.loading) ||
+              !resources.every((r) => r.error != null);
+          final state = waiting
+              ? const Center(child: CircularProgressIndicator())
+              : Message(
+                  errors.join('\n'),
+                  action: FilledButton(
+                    onPressed: _reload,
+                    child: const Text('Try again'),
+                  ),
+                );
+          if (widget.local.isEmpty) return state;
+          return ListView(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.paddingOf(context).bottom + 16,
             ),
+            children: [
+              ...widget.local,
+              Padding(padding: const EdgeInsets.only(top: 16), child: state),
+            ],
           );
         }
         final first = resources.any((r) => r.data == null && r.loading);
@@ -139,8 +166,10 @@ class Message extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Scrolls when long, and shrinks to fit inside something that scrolls.
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
+        primary: false,
         padding: const EdgeInsets.all(32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -191,6 +220,9 @@ class Errors extends StatelessWidget {
 class Changes extends ChangeNotifier {
   late ScaffoldMessengerState messenger;
   bool busy = false;
+
+  /// What the running change is about, to mark it on the page.
+  Object? item;
   bool _disposed = false;
 
   @override
@@ -201,6 +233,7 @@ class Changes extends ChangeNotifier {
 
   void _setBusy(bool value) {
     busy = value;
+    if (!value) item = null;
     if (!_disposed) notifyListeners();
   }
 
@@ -214,8 +247,10 @@ class Changes extends ChangeNotifier {
     Future<void> Function() change, {
     String? done,
     bool Function(String error)? showError,
+    Object? item,
   }) async {
     if (busy) return false;
+    this.item = item;
     _setBusy(true);
     try {
       await change();
@@ -271,6 +306,19 @@ mixin Polling<T extends StatefulWidget> on State<T> {
     } finally {
       _polling = false;
     }
+  }
+}
+
+/// Runs [action], saying why when it fails.
+Future<void> report(
+  BuildContext context,
+  Future<void> Function() action,
+) async {
+  final messenger = ScaffoldMessenger.of(context);
+  try {
+    await action();
+  } catch (e) {
+    messenger.showSnackBar(SnackBar(content: Text('$e')));
   }
 }
 

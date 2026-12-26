@@ -63,6 +63,7 @@ class WideCard extends StatelessWidget {
                     Artwork(
                       url: image,
                       title: title,
+                      decorative: true,
                       width: width,
                       size: 'w780',
                       radius: 0,
@@ -231,7 +232,7 @@ class Pill extends StatelessWidget {
 
   final String label;
   final bool selected;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final IconData? icon;
 
   @override
@@ -252,9 +253,8 @@ class Pill extends StatelessWidget {
           onTap: onTap,
           borderRadius: radius,
           child: Container(
-            constraints: const BoxConstraints(minWidth: 56),
-            height: 42,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            constraints: const BoxConstraints(minWidth: 56, minHeight: 42),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
@@ -262,9 +262,11 @@ class Pill extends StatelessWidget {
                 if (icon != null) Icon(icon, size: 20),
                 if (icon != null && showLabel) const SizedBox(width: 8),
                 if (showLabel)
-                  Text(
-                    label,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  Flexible(
+                    child: Text(
+                      label,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
                   ),
               ],
             ),
@@ -592,8 +594,10 @@ Future<bool> confirm(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: surface,
+        // Title and buttons alone can fill a small screen with large text.
+        scrollable: true,
         title: Text(title),
-        content: body == null ? null : SingleChildScrollView(child: Text(body)),
+        content: body == null ? null : Text(body),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),

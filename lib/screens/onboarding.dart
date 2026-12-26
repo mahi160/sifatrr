@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
@@ -42,6 +43,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   _Step _step = _Step.welcome;
   bool _busy = false;
   String? _error;
+  // Counts steps taken, to tell a check of an earlier visit apart.
+  int _visit = 0;
 
   @override
   void dispose() {
@@ -72,6 +75,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   void _go(_Step step) {
     FocusManager.instance.primaryFocus?.unfocus();
+    _visit++;
     setState(() {
       _step = step;
       _error = null;
@@ -92,7 +96,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   Future<void> _check(Future<void> Function() test) async {
     FocusManager.instance.primaryFocus?.unfocus();
-    final step = _step;
+    final visit = _visit;
+    List<String> typed() => [for (final f in _fields.values) f.text];
+    final checked = typed();
     setState(() {
       _busy = true;
       _error = null;
@@ -103,8 +109,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     } catch (e) {
       error = '$e';
     }
-    if (!mounted || step != _step) return;
-    if (error == null) {
+    if (!mounted || visit != _visit) return;
+    // What was checked is no longer what is typed.
+    if (!listEquals(checked, typed())) {
+      setState(() => _busy = false);
+    } else if (error == null) {
       _next();
     } else {
       setState(() {
@@ -114,14 +123,21 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     }
   }
 
-  Future<void> _testArr(String name, String prefix) => _check(
-    () => ArrClient(
+  Future<void> _testArr(String name, String prefix) => _check(() async {
+    if (addressProblem(_fields, prefix) case final problem?) {
+      throw ApiException(problem);
+    }
+    final urls = [_value('${prefix}Url'), _value('${prefix}AltUrl')];
+    if (urls.every((url) => url.isEmpty)) {
+      throw ApiException('Enter the $name address.');
+    }
+    await ArrClient(
       name: name,
-      urls: [_value('${prefix}Url'), _value('${prefix}AltUrl')],
+      urls: urls,
       apiKey: _value('${prefix}Key'),
       client: widget.client,
-    ).test(),
-  );
+    ).test();
+  });
 
   Future<void> _testTmdb() async {
     if (_value('tmdbKey').isEmpty) return _next();
@@ -134,6 +150,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Future<void> _finish() async {
+    if (_busy) return;
+    setState(() => _busy = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
       await widget.onDone(
@@ -144,6 +162,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         const SnackBar(content: Text('Could not save the settings.')),
       );
     }
+    if (mounted) setState(() => _busy = false);
   }
 
   @override
@@ -274,7 +293,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       const SizedBox(height: 20),
       ..._heading(
         'Welcome to Trakrr',
-        'Your Sonarr, Radarr and Jellyfin in one place.',
+        'Your Sonarr, Radarr and Jellyfin in one place. To start you need '
+            'Sonarr or Radarr; the rest is optional.',
       ),
       const _Feature(
         Icons.event_rounded,
@@ -328,6 +348,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           client: widget.client,
           version: widget.version,
           onSignedIn: _next,
+          current: () => _step == _Step.jellyfin,
         ),
     ],
     _Step.tmdb => [
@@ -418,7 +439,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         _connected(_Step.jellyfin) ? primary('Continue', _next) : skip,
       ],
       _Step.tmdb => [primary('Continue', _busy ? null : _testTmdb), skip],
-      _Step.done => [primary('Open Trakrr', _ready ? _finish : null)],
+      _Step.done => [primary('Open Trakrr', _ready && !_busy ? _finish : null)],
     };
   }
 }

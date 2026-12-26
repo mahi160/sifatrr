@@ -26,6 +26,7 @@ class ActivityScreen extends StatefulWidget {
 class _ActivityScreenState extends State<ActivityScreen> with Polling {
   final _changes = Changes();
   List<Disk> _disks = const [];
+  List<String> _diskErrors = const [];
 
   Services get services => widget.services;
 
@@ -56,12 +57,12 @@ class _ActivityScreenState extends State<ActivityScreen> with Polling {
   }
 
   Future<void> _loadDisks() async {
-    try {
-      final disks = await services.disks();
-      if (mounted) setState(() => _disks = disks);
-    } catch (_) {
-      // The lists above already say the server is out of reach.
-    }
+    final (:disks, :errors) = await services.disks();
+    if (!mounted) return;
+    setState(() {
+      _disks = disks;
+      _diskErrors = errors;
+    });
   }
 
   @override
@@ -70,64 +71,91 @@ class _ActivityScreenState extends State<ActivityScreen> with Polling {
       appBar: AppBar(title: const Text('Activity')),
       body: Synced(
         resources: [...services.queues, ...services.healths],
+        onRefresh: _loadDisks,
         builder: (context, errors) {
           final downloads = services.downloads
             ..sort((a, b) => a.stuck == b.stuck ? 0 : (a.stuck ? -1 : 1));
           final problems = services.problems;
           const quiet = EdgeInsets.symmetric(horizontal: 16);
-          return ListView(
+          final above = [
+            Errors(errors),
+            const SectionHeader('Downloads'),
+            if (downloads.isEmpty)
+              Padding(
+                padding: quiet,
+                child: Text(_noDownloads, style: const TextStyle(color: muted)),
+              ),
+          ];
+          final below = [
+            if (problems.isNotEmpty) ...[
+              const SectionHeader('Problems'),
+              for (final p in problems) _problem(p),
+            ],
+            if (_disks.isNotEmpty || _diskErrors.isNotEmpty) ...[
+              const SectionHeader('Storage'),
+              Errors(_diskErrors),
+              for (final disk in _disks) _disk(disk),
+              Padding(
+                padding: quiet,
+                child: OutlinedButton.icon(
+                  onPressed: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => FreeSpaceScreen(
+                          services: services,
+                          onOpen: widget.onOpen,
+                        ),
+                      ),
+                    );
+                    if (mounted) await _loadDisks();
+                  },
+                  icon: const Icon(Icons.cleaning_services_outlined),
+                  label: const Text('Free up space'),
+                ),
+              ),
+            ],
+          ];
+          // A long queue only builds the cards near the screen.
+          return ListView.builder(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: EdgeInsets.only(
               bottom: MediaQuery.paddingOf(context).bottom + 16,
             ),
-            children: [
-              Errors(errors),
-              const SectionHeader('Downloads'),
-              if (downloads.isEmpty)
-                const Padding(
-                  padding: quiet,
-                  child: Text(
-                    'Nothing is downloading.',
-                    style: TextStyle(color: muted),
-                  ),
-                ),
-              for (final d in downloads)
-                DownloadCard(
+            itemCount: above.length + downloads.length + below.length,
+            itemBuilder: (context, i) {
+              if (i < above.length) return above[i];
+              final row = i - above.length;
+              if (row >= downloads.length) return below[row - downloads.length];
+              final d = downloads[row];
+              return ListenableBuilder(
+                listenable: _changes,
+                builder: (context, _) => DownloadCard(
                   d,
-                  onTap: () => manageDownload(context, services, _changes, d),
+                  removing: _changes.item == (d.isMovie, d.key),
+                  onTap: _changes.busy
+                      ? null
+                      : () => manageDownload(context, services, _changes, d),
                 ),
-              if (problems.isNotEmpty) ...[
-                const SectionHeader('Problems'),
-                for (final p in problems) _problem(p),
-              ],
-              if (_disks.isNotEmpty) ...[
-                const SectionHeader('Storage'),
-                for (final disk in _disks) _disk(disk),
-                Padding(
-                  padding: quiet,
-                  child: OutlinedButton.icon(
-                    onPressed: () async {
-                      await Navigator.push(
-                        context,
-                        MaterialPageRoute<void>(
-                          builder: (_) => FreeSpaceScreen(
-                            services: services,
-                            onOpen: widget.onOpen,
-                          ),
-                        ),
-                      );
-                      if (mounted) await _loadDisks();
-                    },
-                    icon: const Icon(Icons.cleaning_services_outlined),
-                    label: const Text('Free up space'),
-                  ),
-                ),
-              ],
-            ],
+              );
+            },
           );
         },
       ),
     );
+  }
+
+  /// Why the list is empty, which is not always that nothing is downloading.
+  String get _noDownloads {
+    final queues = services.queues;
+    if (queues.isEmpty) {
+      return 'Set up Sonarr or Radarr in Settings to see downloads.';
+    }
+    if (queues.any((q) => q.error != null)) {
+      return 'Downloads could not be checked. Pull down to try again.';
+    }
+    if (queues.any((q) => q.data == null)) return 'Checking downloads…';
+    return 'Nothing is downloading.';
   }
 
   Widget _problem(Problem p) => Padding(
@@ -188,7 +216,10 @@ class _ActivityScreenState extends State<ActivityScreen> with Polling {
           const SizedBox(height: 4),
           Text(
             // The top folders say which disk this is; all of them are noise.
-            {for (final f in disk.folders) '/${f.split('/')[1]}'}.join('  '),
+            {
+              for (final f in disk.folders)
+                f.replaceAll('\\', '/').split('/').take(2).join('/'),
+            }.join('  '),
             style: const TextStyle(color: muted, fontSize: 12),
           ),
         ],

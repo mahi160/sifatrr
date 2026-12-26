@@ -14,12 +14,14 @@ class SearchScreen extends StatefulWidget {
     required this.services,
     required this.query,
     required this.focus,
+    required this.kind,
     required this.onOpen,
   });
 
   final Services services;
   final TextEditingController query;
   final FocusNode focus;
+  final ValueNotifier<Kind> kind;
   final void Function(Media) onOpen;
 
   @override
@@ -27,7 +29,6 @@ class SearchScreen extends StatefulWidget {
 }
 
 class _SearchScreenState extends State<SearchScreen> {
-  Kind _kind = Kind.all;
   late String _term = widget.query.text.trim();
   Timer? _pause;
   int _attempt = 0;
@@ -40,14 +41,18 @@ class _SearchScreenState extends State<SearchScreen> {
       library.load();
     }
     widget.query.addListener(_typed);
+    widget.kind.addListener(_filtered);
   }
 
   @override
   void dispose() {
     widget.query.removeListener(_typed);
+    widget.kind.removeListener(_filtered);
     _pause?.cancel();
     super.dispose();
   }
+
+  void _filtered() => setState(() {});
 
   void _typed() {
     _pause?.cancel();
@@ -63,6 +68,8 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // The results on screen are still those of what was typed before.
+    final pending = _term.length >= 2 && widget.query.text.trim() != _term;
     return Column(
       children: [
         Padding(
@@ -89,55 +96,65 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
           ),
         ),
-        KindBar(value: _kind, onChanged: (k) => setState(() => _kind = k)),
+        KindBar(
+          value: widget.kind.value,
+          onChanged: (k) => widget.kind.value = k,
+        ),
         Expanded(
-          child: _term.length < 2
-              ? const Message('Type a title to find something to add.')
-              : Loader<SearchResult>(
-                  key: ValueKey((_term, _attempt)),
-                  load: () => widget.services.search(_term),
-                  builder: (context, found) {
-                    final items = found.items.where(_kind.includes).toList();
-                    return Column(
-                      children: [
-                        Errors(found.errors),
-                        if (found.away.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-                            child: Text(
-                              '${found.away.join(' and ')} out of reach. '
-                              'These come from TMDB; what you add waits until '
-                              'you are connected.',
-                              style: const TextStyle(
-                                color: wanted,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                        Expanded(
-                          child: items.isEmpty
-                              ? ListView(
-                                  children: [
-                                    // A server that failed may have had it.
-                                    found.errors.isEmpty
-                                        ? const Message('No matches.')
-                                        : Center(
-                                            child: TextButton(
-                                              onPressed: () =>
-                                                  setState(() => _attempt++),
-                                              child: const Text('Try again'),
-                                            ),
-                                          ),
-                                  ],
-                                )
-                              : PosterGrid(items: items, onOpen: widget.onOpen),
-                        ),
-                      ],
-                    );
-                  },
-                ),
+          child: IgnorePointer(
+            ignoring: pending,
+            child: Opacity(opacity: pending ? 0.4 : 1, child: _results()),
+          ),
         ),
       ],
+    );
+  }
+
+  Widget _results() {
+    if (_term.length < 2) {
+      return const Message('Type a title to find something to add.');
+    }
+    return Loader<SearchResult>(
+      key: ValueKey((_term, _attempt)),
+      load: () => widget.services.search(_term),
+      builder: (context, found) {
+        final items = found.items.where(widget.kind.value.includes).toList();
+        // Everything scrolls, as the keyboard leaves little room.
+        return PosterGrid(
+          items: items,
+          onOpen: widget.onOpen,
+          header: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Errors(found.errors),
+              if (found.away.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                  child: Text(
+                    '${found.away.join(' and ')} out of reach. '
+                    'These come from TMDB; what you add waits until '
+                    'you are connected.',
+                    style: const TextStyle(color: wanted, fontSize: 12),
+                  ),
+                ),
+              if (found.errors.isNotEmpty || found.away.isNotEmpty)
+                Center(
+                  child: TextButton(
+                    onPressed: () {
+                      // Do not skip a server that has only just failed.
+                      widget.services.reconnect();
+                      setState(() => _attempt++);
+                    },
+                    child: const Text('Try again'),
+                  ),
+                ),
+              // A server that failed may have had it.
+              if (items.isEmpty && found.errors.isEmpty)
+                const Message('No matches.'),
+            ],
+          ),
+        );
+      },
     );
   }
 }

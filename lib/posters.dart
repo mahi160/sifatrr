@@ -24,6 +24,7 @@ class Artwork extends StatelessWidget {
     required this.width,
     this.size = 'w342',
     this.radius = 12,
+    this.decorative = false,
   });
 
   final String? url;
@@ -31,6 +32,9 @@ class Artwork extends StatelessWidget {
   final double width;
   final String size;
   final double radius;
+
+  /// The title is written beside it, so it is not read out twice.
+  final bool decorative;
 
   @override
   Widget build(BuildContext context) {
@@ -81,7 +85,13 @@ class Artwork extends StatelessWidget {
               ),
       );
     }
-    return ClipRRect(borderRadius: BorderRadius.circular(radius), child: child);
+    return ExcludeSemantics(
+      excluding: decorative,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: child,
+      ),
+    );
   }
 }
 
@@ -199,6 +209,7 @@ class PosterCard extends StatelessWidget {
                       url: media.poster,
                       title: media.title,
                       width: width,
+                      decorative: true,
                     ),
                     if (seen?.played ?? false)
                       const Positioned(top: 6, right: 6, child: WatchedMark())

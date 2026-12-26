@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../data.dart';
+import '../diagnostics.dart';
 import '../jellyfin.dart';
 import '../media.dart';
 import '../widgets.dart';
@@ -122,6 +123,8 @@ class NowPlaying extends StatefulWidget {
 
 class _NowPlayingState extends State<NowPlaying> with Polling {
   List<Playing> _playing = const [];
+  DateTime? _checked;
+  bool _failed = false;
 
   @override
   Duration get every => const Duration(seconds: 10);
@@ -140,18 +143,24 @@ class _NowPlayingState extends State<NowPlaying> with Polling {
     try {
       final playing = await widget.services.nowPlaying();
       if (!mounted) return;
-      final ids = {for (final p in playing) p.item.id};
-      final stopped = _playing.any((p) => !ids.contains(p.item.id));
-      setState(() => _playing = playing);
+      final keys = {for (final p in playing) p.key};
+      final stopped = _playing.any((p) => !keys.contains(p.key));
+      setState(() {
+        _playing = playing;
+        _checked = widget.services.now();
+        _failed = false;
+      });
       // Progress has changed once something stops.
       if (stopped) {
+        widget.services.history.expire();
         for (final resource in widget.services.watching) {
           resource.load(force: true);
         }
       }
-    } catch (_) {
-      // The other Jellyfin lists report that it is unreachable.
-      if (mounted) setState(() => _playing = const []);
+    } catch (e) {
+      diagnose('now playing', e);
+      // What was there stays, marked as old: nothing is known to have stopped.
+      if (mounted) setState(() => _failed = true);
     }
   }
 
@@ -165,6 +174,10 @@ class _NowPlayingState extends State<NowPlaying> with Polling {
     ];
     return WatchRail(
       title: 'Now playing',
+      subtitle: _failed && _checked != null
+          ? 'Not updating. Last checked '
+                '${TimeOfDay.fromDateTime(_checked!).format(context)}.'
+          : null,
       count: shown.length,
       card: (i) => WatchCard(
         services: widget.services,

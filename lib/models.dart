@@ -2,7 +2,7 @@ import 'media.dart';
 
 /// One download, however many episodes it holds.
 class Download {
-  Download(List<Map<String, dynamic>> records, {required this.isMovie})
+  Download(this.records, {required this.isMovie})
     : raw = records.first,
       ids = [for (final r in records) r['id'] as int],
       titleIds = {
@@ -14,7 +14,7 @@ class Download {
   static List<Download> group(Object? records, {required bool isMovie}) {
     final byDownload = <Object?, List<Map<String, dynamic>>>{};
     for (final r in (records as List).cast<Map<String, dynamic>>()) {
-      (byDownload[r['downloadId'] ?? r['id']] ??= []).add(r);
+      (byDownload[_keyOf(r)] ??= []).add(r);
     }
     return [
       for (final records in byDownload.values)
@@ -22,14 +22,22 @@ class Download {
     ];
   }
 
+  /// The download's id, or the record's own when the server has none.
+  static Object _keyOf(Map<String, dynamic> r) => switch (r['downloadId']) {
+    final String id when id.isNotEmpty => id,
+    _ => r['id'] as int,
+  };
+
+  /// The first of [records], which share their size and progress.
   final Map<String, dynamic> raw;
+  final List<Map<String, dynamic>> records;
   final bool isMovie;
 
   /// Queue ids, and the library ids of what it belongs to.
   final List<int> ids;
   final Set<int> titleIds;
 
-  String get key => '${raw['downloadId'] ?? raw['id']}';
+  String get key => '${_keyOf(raw)}';
 
   /// The movie or show's name, or the release's when the server cannot tell.
   String get title =>
@@ -53,24 +61,33 @@ class Download {
     return size > 0 ? (1 - left / size).clamp(0.0, 1.0) : 0;
   }
 
-  /// Finished but refused, or failing: it will not sort itself out.
-  bool get stuck =>
-      raw['trackedDownloadStatus'] == 'warning' ||
-      raw['trackedDownloadStatus'] == 'error' ||
-      raw['status'] == 'warning' ||
-      raw['status'] == 'failed';
+  /// Downloading if any part is.
+  Object? get _status => records.any((r) => r['status'] == 'downloading')
+      ? 'downloading'
+      : raw['status'];
 
-  String get state {
-    if (stuck) return 'Needs attention';
-    return switch (raw['status']) {
-      'downloading' => 'Downloading',
-      'queued' => 'Queued',
-      'paused' => 'Paused',
-      'completed' => 'Waiting to import',
-      'delay' => 'Delayed',
-      _ => 'Needs attention',
-    };
-  }
+  static const _states = {
+    'downloading': 'Downloading',
+    'queued': 'Queued',
+    'paused': 'Paused',
+    'completed': 'Waiting to import',
+    'delay': 'Delayed',
+  };
+
+  /// Finished but refused, failing, or in a state the app does not know, for
+  /// any part: it will not sort itself out.
+  bool get stuck => records.any(
+    (r) =>
+        r['trackedDownloadStatus'] == 'warning' ||
+        r['trackedDownloadStatus'] == 'error' ||
+        !_states.containsKey(r['status']),
+  );
+
+  /// Actually downloading now, not merely in the queue.
+  bool get active => !stuck && _status == 'downloading';
+
+  String get state =>
+      stuck ? 'Needs attention' : _states[_status] ?? 'Needs attention';
 
   String get progressText => [
     state,
@@ -81,10 +98,13 @@ class Download {
 
   /// Everything the server says is wrong.
   List<String> get problems => {
-    if (raw['errorMessage'] case final String m) m,
-    for (final status in raw['statusMessages'] as List? ?? const []) ...[
-      for (final m in status['messages'] as List? ?? const []) '$m',
-      if ((status['messages'] as List?)?.isEmpty ?? true) '${status['title']}',
+    for (final r in records) ...[
+      if (r['errorMessage'] case final String m) m,
+      for (final status in r['statusMessages'] as List? ?? const []) ...[
+        for (final m in status['messages'] as List? ?? const []) '$m',
+        if ((status['messages'] as List?)?.isEmpty ?? true)
+          '${status['title']}',
+      ],
     ],
   }.toList();
 }

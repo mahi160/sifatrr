@@ -75,6 +75,19 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         movies('isRecommendation'),
       ),
     ];
+    final shown = sections.any((section) => section.$3.any(_kind.includes));
+    final setUp = switch (_kind) {
+      Kind.movies when !s.radarr.configured => 'Radarr to see movie lists',
+      Kind.shows when !s.sonarr.configured => 'Sonarr to see show lists',
+      _ => null,
+    };
+    // The card asking for a TMDB key is a next step of its own.
+    final needsKey =
+        !s.tmdb.configured && s.sonarr.configured && _kind != Kind.movies;
+    final loading = [
+      if (s.radarr.configured) s.discovery,
+      if (_showLists) ...[s.trendingShows, s.popularShows],
+    ].any((r) => r.data == null && r.error == null);
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: EdgeInsets.only(
@@ -82,7 +95,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       ),
       children: [
         Errors(errors),
-        if (!s.tmdb.configured && s.sonarr.configured && _kind != Kind.movies)
+        if (needsKey)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
             child: Material(
@@ -109,6 +122,20 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               onOpen: widget.onOpen,
             ),
           ],
+        if (setUp != null)
+          Message(
+            'Set up $setUp.',
+            action: FilledButton(
+              onPressed: widget.onSettings,
+              child: const Text('Open Settings'),
+            ),
+          )
+        else if (!shown && !needsKey && !loading)
+          Message(
+            errors.isEmpty
+                ? 'Nothing to show here yet. Pull down to refresh.'
+                : 'These lists could not be loaded. Pull down to try again.',
+          ),
       ],
     );
   }

@@ -151,6 +151,7 @@ class CastRail extends StatelessWidget {
                   child: Artwork(
                     url: person.photo,
                     title: person.name.characters.take(1).string,
+                    decorative: true,
                     width: 74,
                     size: 'w185',
                     radius: 37,

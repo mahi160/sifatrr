@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:workmanager/workmanager.dart';
 
 import 'data.dart';
+import 'diagnostics.dart';
 import 'queue.dart';
 import 'settings.dart';
 import 'store.dart';
@@ -64,7 +65,10 @@ class AndroidDevice implements Device {
   Future<void> upcoming(String json) async {
     // Read by UpcomingWidget.kt.
     final folder = await getApplicationSupportDirectory();
-    await File('${folder.path}/upcoming.json').writeAsString(json);
+    // Renamed into place: the widget must never read half a list.
+    final part = File('${folder.path}/upcoming.json.part');
+    await part.writeAsString(json, flush: true);
+    await part.rename('${folder.path}/upcoming.json');
     await _widget.invokeMethod<void>('refresh');
   }
 }
@@ -75,21 +79,55 @@ void backgroundQueue() => Workmanager().executeTask((_, _) async {
   WidgetsFlutterBinding.ensureInitialized();
   DartPluginRegistrant.ensureInitialized();
   final queue = AddQueue(await queueStore());
-  await queue.load();
-  if (queue.pending) {
-    final client = newClient();
-    final services = Services(
-      await Settings.load(),
-      client,
-      store: FileStore(await getApplicationCacheDirectory()),
-      queue: queue,
-    );
-    await _notify(await queue.send(services));
-    client.close();
-  }
-  if (!queue.pending) await Workmanager().cancelByUniqueName(_job);
+  await runQueueJob(
+    queue,
+    send: () async {
+      final client = newClient();
+      try {
+        return await queue.send(
+          Services(
+            await Settings.load(),
+            client,
+            store: FileStore(await getApplicationCacheDirectory()),
+            queue: queue,
+          ),
+        );
+      } finally {
+        client.close();
+      }
+    },
+    notify: _notify,
+    watch: (waiting) => waiting
+        ? AndroidDevice().watchQueue(true)
+        : Workmanager().cancelByUniqueName(_job),
+  );
   return true;
 });
+
+/// One run of the background task, ending the job when nothing is left.
+Future<void> runQueueJob(
+  AddQueue queue, {
+  required Future<List<Sent>> Function() send,
+  required Future<void> Function(List<Sent> sent) notify,
+  required Future<void> Function(bool waiting) watch,
+}) async {
+  await queue.load();
+  if (queue.pending) {
+    final sent = await send();
+    try {
+      await notify(sent);
+    } catch (e) {
+      // Added all the same.
+      diagnose('notification', e);
+    }
+    await queue.load();
+  }
+  if (queue.pending || queue.failure != null) return;
+  await watch(false);
+  // The app may have queued a title meanwhile.
+  await queue.load();
+  if (queue.pending) await watch(true);
+}
 
 Future<void> _notify(List<Sent> sent) async {
   if (sent.isEmpty) return;

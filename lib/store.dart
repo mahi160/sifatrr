@@ -8,6 +8,12 @@ typedef Saved = ({Uint8List bytes, DateTime at});
 abstract class Store {
   Future<Saved?> read(String folder, String key);
   Future<void> write(String folder, String key, List<int> bytes);
+
+  /// The size of [key], without reading it.
+  Future<int?> length(String folder, String key);
+
+  /// Like [write], a piece at a time. Keeps nothing when [chunks] fails.
+  Future<void> save(String folder, String key, Stream<List<int>> chunks);
   Future<void> clear(String folder);
 
   /// Where [key] lives, for handing to Android.
@@ -50,6 +56,40 @@ class FileStore implements Store {
     final part = File('$target.${_writes++}.part');
     await part.writeAsBytes(bytes);
     await part.rename(target);
+  }
+
+  @override
+  Future<int?> length(String folder, String key) async {
+    try {
+      return await File(path(folder, key)).length();
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> save(String folder, String key, Stream<List<int>> chunks) async {
+    final target = path(folder, key);
+    await Directory('${root.path}/$folder').create(recursive: true);
+    final part = File('$target.${_writes++}.part');
+    try {
+      final file = await part.open(mode: FileMode.write);
+      try {
+        await for (final chunk in chunks) {
+          await file.writeFrom(chunk);
+        }
+      } finally {
+        await file.close();
+      }
+      await part.rename(target);
+    } catch (_) {
+      try {
+        await part.delete();
+      } on FileSystemException {
+        // Cleared with the folder before the next download.
+      }
+      rethrow;
+    }
   }
 
   @override
